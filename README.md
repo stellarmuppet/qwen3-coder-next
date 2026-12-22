@@ -142,12 +142,32 @@ The `paged-chat` preset in [`model.json`](model.json) runs `rows = 8`,
 ## Benchmarks
 
 These are informal client-side sanity numbers from the development workstation
-**as-is** — one AMD Radeon Pro W7900 running under a self-imposed **204 W board
-power cap** (intentional, due to this machine's stability limitations under
+**as-is** — the headless compute AMD Radeon Pro W7900 running under a
+self-imposed **204 W board power cap** (intentional, due to this machine's stability limitations under
 sustained load). They are not a claim about what an uncapped card or a
 different host can do. Measurements are from the client over SSE streaming;
 the server's raw `/dashboard/telemetry` counters were observed to be **~10%
 higher** than the client-observed numbers below, so treat these as conservative.
+
+### Test workstation
+
+These numbers come from this specific box, not a lab-standard benchmark
+machine:
+
+- **CPU:** AMD Ryzen Threadripper 3970X (32 cores / 64 threads, single socket)
+- **Motherboard:** Gigabyte TRX40 AORUS MASTER (BIOS F7, 2022-09-07)
+- **RAM:** 128 GiB DDR4 (8 × 16 GiB dual-rank DIMMs across channels A–D),
+  configured at 2133 MT/s
+- **GPUs:** 2 × AMD Radeon Pro W7900, 48 GB GDDR6 each (46,064 MB visible to
+  the driver, 384-bit memory bus). Both links are PCIe Gen 4 ×16
+  (`16 GT/s`, 16 lanes); `0000:4c:00.0` is the headless compute card and
+  `0000:23:00.0` is the display card
+- **OS:** Fedora Linux 45 (KDE Plasma), kernel `7.3.9-300.fc45.x86_64`
+- **Storage:** 3 × 1 TB Sabrent Rocket 4.0 NVMe SSDs; 2 TB Samsung SSD 870 QVO
+  SATA SSD for `/archive`
+- **GPU runtime config:** 204 W board-power cap per card, 90 GiB GTT/TTM limits
+  (`amdgpu.gttsize=92160 ttm.pages_limit=23592960`), runtime PM disabled
+  (`amdgpu.runpm=0`)
 
 Workload is the streaming multi-turn coding prompt pair (x86 assembly quicksort
 -> PPC64 follow-up on one stream; ARMv8 -> LLVM IR on the second, alternating
