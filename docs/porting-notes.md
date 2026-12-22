@@ -195,6 +195,14 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
   prompts of 383, 384, 383, 382, 385, 400, and 500 tokens all complete
   coherently and a short chat request succeeds after every crossing, followed
   by `python3 test/smoke_chat.py`.
+- Live deployment (`live/qwen3-coder-next-loom` @ `3802dc1`, systemd
+  `loom-serve-live.service` on port 8080, kernel `amdgpu.gttsize=92160
+  ttm.pages_limit=23592960`) reached `registration=ready` and
+  `parameters.primary.phase=ready` with `host_bytes = 77,318,848,512`,
+  `reserved_bytes = committed_bytes = 3,147,730,944`, device pool peak
+  committed `43,413,049,344` bytes of its 44 GiB limit, and expert-cache
+  storage `38,661,267,456` bytes. `smoke_chat.py` and `prefill_boundary.py`
+  passed against port 8080.
 
 ## Remaining limits
 
