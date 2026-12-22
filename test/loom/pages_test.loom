@@ -1,0 +1,41 @@
+// Packed token map publication at full prefill capacity.
+
+kernel.decl @flash_next_map_tokens(%neural_enabled: i1) launch(%epoch: buffer, %mapping: buffer)
+
+kernel.def @setup_span() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%epoch: buffer) {
+  %origin = index.constant 0 : offset
+  %c12 = index.constant 12 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %record = buffer.view %epoch[%c12] : buffer -> view<6xi32>
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c384_i32 = scalar.constant 384 : i32
+  %neg1 = scalar.constant -1 : i32
+  view.store %c384_i32, %header[0] : i32, view<3xi32>
+  view.store %c1_i32, %header[1] : i32, view<3xi32>
+  view.store %c1_i32, %header[2] : i32, view<3xi32>
+  view.store %c384_i32, %record[0] : i32, view<6xi32>
+  view.store %c0_i32, %record[1] : i32, view<6xi32>
+  view.store %c0_i32, %record[2] : i32, view<6xi32>
+  view.store %c0_i32, %record[3] : i32, view<6xi32>
+  view.store %c0_i32, %record[4] : i32, view<6xi32>
+  view.store %neg1, %record[5] : i32, view<6xi32>
+  kernel.return
+}
+
+check.case public @map_tokens_full_capacity_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(-7) : tensor<9xi32>
+  kernel.launch @setup_span(%epoch) : (tensor<9xi32>)
+  %enabled = check.literal value(true) : i1
+  %mapping_backing = check.generate.fill value(-7) : tensor<1552xi32>
+  %mapping = check.tensor.view %mapping_backing offset(0) : tensor<1552xi32> -> tensor<1536xi32>
+  %guard = check.tensor.view %mapping_backing offset(6144) : tensor<1552xi32> -> tensor<16xi32>
+  kernel.launch @flash_next_map_tokens[%enabled](%epoch, %mapping) : [i1](tensor<9xi32>, tensor<1536xi32>)
+  %expected_guard = check.generate.fill value(-7) : tensor<16xi32>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<16xi32>
+  check.return
+}

@@ -133,6 +133,26 @@ The package implements the standard residual flow and Qwen3-Coder chat
 template directly. The GDN gated RMSNorm multiplies the normalized recurrence
 output by `linear_attn.norm.weight` and `SiLU(z)` (including the `z` factor).
 
+## Full-capacity BF16 linear regression
+
+`qwen_coder_bf16_in_proj_ba` (2048 -> 64, GDN `b`/`a`) and
+`qwen_coder_bf16_lm_head` (2048 -> 151936) originally reduced 2048 input
+channels with `blocks = 2048 / 32 = 64` and `channel0 = block * 32 +
+lane * 4`, despite each lane loading `vector<4xbf16>` so all 32 lanes cover
+128 channels per block. The resulting channel range extended to 2140 inside a
+2048-wide row: it double-counted channels, read into the next row, and at the
+final packed token read past the end of the capacity-shaped activation tile.
+
+Both kernels now use 16 blocks with a 128-channel stride
+(`channel0 = block * 128 + lane * 4`, range 0..2044). The symptom before the
+fix was a degenerate `'!'` completion for prompts at
+`prefill_capacity = 384`, followed by persistent degradation of later
+requests. `test/loom/linear_bf16_test.loom` checks the exact dot-product
+values at full capacity (and lm_head row selection), `test/run_loom_unit.py`
+runs the full kernel suite, and `test/prefill_boundary.py` verifies a live
+server at 383, 384, 385, 400, and 500 prompt tokens plus post-request chat
+health.
+
 ## Validation record
 
 Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
@@ -157,13 +177,27 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - Profiling-style throughput on the 289-token tool prompt was ~114 prompt
   tok/s (~2.5 s prefill) and ~31 decode tok/s; short prompts prefill at
   ~90-105 tok/s and decode at ~35-41 tok/s.
+- Kernel unit suite passes 35 `check.case` checks via
+  `python3 test/run_loom_unit.py --device=amdgpu://1`: BF16 linear numerics
+  and guards, dense FP8/embedding/norm/quantization/GDN-layout guards,
+  attention prepare/read/paged-KV guards, GDN convolve/recur/gate guards,
+  routed-expert gate/up/down spill paths and combine, expert-cache route/fill
+  roundtrip and capacity guards, routing, output-row selection, token map,
+  and storage padding. The BF16 linear regression test also passes with
+  `--sanitizer=access`.
+- Live server regression check passes via
+  `python3 test/prefill_boundary.py --url http://127.0.0.1:18080`:
+  prompts of 383, 384, 383, 382, 385, 400, and 500 tokens all complete
+  coherently and a short chat request succeeds after every crossing, followed
+  by `python3 test/smoke_chat.py`.
 
 ## Remaining limits
 
 - The local variant keeps 8 of 48 routed-expert layers device-resident because
   of the W7900 GTT limit (see above).
-- Warmup is disk-bound when the checkpoint resides on the SATA archive; copy
-  the verified checkpoint to faster local storage if faster cold starts are
-  needed.
+- Warmup is disk-bound when the checkpoint resides on the SATA archive; the
+  development host now symlinks the package to a verified local copy under
+  `/home/stella/workspace/checkpoints/` (git-ignored) for faster cold starts,
+  while `/archive` remains the durable read-only origin.
 - The `paged-chat` preset uses `prefill_capacity = 384`, `context_capacity =
   8192`, `rows = 8`, `max_sessions = 8`, and `retained = 128`.

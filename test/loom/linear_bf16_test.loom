@@ -1,0 +1,56 @@
+// Exact numeric checks for the BF16 linear kernels used by GDN b/a
+// projection and the vocabulary head. Each lane owns a vector4 fragment;
+// all 32 lanes must cover 128 input channels per iteration (16 iterations for
+// hidden width 2048). These cases catch wrong block stride/count, which also
+// produced out-of-range vector reads past the last row of a workspace tile.
+
+kernel.decl @qwen_coder_bf16_in_proj_ba() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_bf16_lm_head() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.def @set_epoch_output_count() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%epoch: buffer, %outputs: i32) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  view.store %outputs, %header[2] : i32, view<3xi32>
+  kernel.return
+}
+
+check.case public @bf16_in_proj_ba_full_capacity {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(384) : tensor<3xi32>
+  %input = check.generate.fill value(1.0) : tensor<384x2048xbf16>
+  %weight = check.generate.fill value(1.0) : tensor<64x2048xbf16>
+  %out_backing = check.generate.fill value(-17.0) : tensor<385x64xbf16>
+  %out = check.tensor.view %out_backing offset(0) : tensor<385x64xbf16> -> tensor<384x64xbf16>
+  %guard = check.tensor.view %out_backing offset(49152) : tensor<385x64xbf16> -> tensor<1x64xbf16>
+  kernel.launch @qwen_coder_bf16_in_proj_ba(%epoch, %input, %weight, %out) : (tensor<3xi32>, tensor<384x2048xbf16>, tensor<64x2048xbf16>, tensor<384x64xbf16>)
+  %expected = check.generate.fill value(2048.0) : tensor<384x64xbf16>
+  %expected_guard = check.generate.fill value(-17.0) : tensor<1x64xbf16>
+  check.expect.bitwise actual(%out) expected(%expected) : tensor<384x64xbf16>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1x64xbf16>
+  check.return
+}
+
+check.case public @bf16_lm_head_selected_row {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %outputs = check.literal value(1) : i32
+  kernel.launch @set_epoch_output_count(%epoch, %outputs) : (tensor<3xi32>, i32)
+  %input = check.generate.fill value(1.0) : tensor<8x2048xbf16>
+  %weight = check.generate.fill value(1.0) : tensor<151936x2048xbf16>
+  %out_backing = check.generate.fill value(-17.0) : tensor<9x151936xbf16>
+  %out = check.tensor.view %out_backing offset(0) : tensor<9x151936xbf16> -> tensor<8x151936xbf16>
+  %guard = check.tensor.view %out_backing offset(2430976) : tensor<9x151936xbf16> -> tensor<1x151936xbf16>
+  kernel.launch @qwen_coder_bf16_lm_head(%epoch, %input, %weight, %out) : (tensor<3xi32>, tensor<8x2048xbf16>, tensor<151936x2048xbf16>, tensor<8x151936xbf16>)
+  %expected_row = check.generate.fill value(2048.0) : tensor<1x151936xbf16>
+  %actual_row = check.tensor.view %out offset(0) : tensor<8x151936xbf16> -> tensor<1x151936xbf16>
+  %inactive = check.tensor.view %out offset(303872) : tensor<8x151936xbf16> -> tensor<7x151936xbf16>
+  %expected_inactive = check.generate.fill value(-17.0) : tensor<7x151936xbf16>
+  %expected_guard = check.generate.fill value(-17.0) : tensor<1x151936xbf16>
+  check.expect.bitwise actual(%actual_row) expected(%expected_row) : tensor<1x151936xbf16>
+  check.expect.bitwise actual(%inactive) expected(%expected_inactive) : tensor<7x151936xbf16>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1x151936xbf16>
+  check.return
+}

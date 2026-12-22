@@ -1,0 +1,41 @@
+// Output-row selection gathers the final packed token at full capacity and
+// leaves trailing output rows and the row after the destination untouched.
+
+kernel.decl @qwen_coder_select_rows() launch(%epoch: buffer, %input: buffer, %selected: buffer)
+
+kernel.def @setup_select_epoch() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%epoch: buffer) {
+  %origin = index.constant 0 : offset
+  %c9216 = index.constant 9216 : offset
+  %c12 = index.constant 12 : offset
+  %sel_off = index.add %c9216, %c12 : offset
+  %sel = buffer.view %epoch[%sel_off] : buffer -> view<1xi32>
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %c384_i32 = scalar.constant 384 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c383_i32 = scalar.constant 383 : i32
+  view.store %c384_i32, %header[0] : i32, view<3xi32>
+  view.store %c1_i32, %header[1] : i32, view<3xi32>
+  view.store %c1_i32, %header[2] : i32, view<3xi32>
+  view.store %c383_i32, %sel[0] : i32, view<1xi32>
+  kernel.return
+}
+
+check.case public @select_rows_last_token {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<10760xi32>
+  kernel.launch @setup_select_epoch(%epoch) : (tensor<10760xi32>)
+  %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x2048xbf16>
+  %out_backing = check.generate.fill value(-17.0) : tensor<9x2048xbf16>
+  %out = check.tensor.view %out_backing offset(0) : tensor<9x2048xbf16> -> tensor<8x2048xbf16>
+  %guard = check.tensor.view %out_backing offset(32768) : tensor<9x2048xbf16> -> tensor<1x2048xbf16>
+  kernel.launch @qwen_coder_select_rows(%epoch, %input, %out) : (tensor<10760xi32>, tensor<384x2048xbf16>, tensor<8x2048xbf16>)
+  %expected = check.tensor.view %input offset(1568768) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %actual = check.tensor.view %out offset(0) : tensor<8x2048xbf16> -> tensor<1x2048xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x2048xbf16>
+  %expected_guard = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1x2048xbf16>
+  check.return
+}

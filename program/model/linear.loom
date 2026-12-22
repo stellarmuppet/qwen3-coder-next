@@ -643,20 +643,19 @@ kernel.def @qwen_coder_bf16_in_proj_ba() requires [#target.subgroup.size<32>] {
   %wview = buffer.view %weight[%origin] : buffer -> view<64x2048xbf16>
   %oview = buffer.view %output[%origin] : buffer -> view<[%capacity]x64xbf16>
   %c0b = index.constant 0 : index
-  %c2048 = index.constant 2048 : index
   %c1b = index.constant 1 : index
-  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
   %c0f = scalar.constant 0.0 : f32
   scf.for %task = [%global to %total step %stride] {
     %tok0 = index.div %task, %c64 : index
     %row0 = index.rem %task, %c64 : index
     %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
     %row = index.assume %row0 [lt(%row0, 64)] : index
-    %blocks = index.div %c2048, %c32 : index
+    %blocks = index.constant 16 : index
     %acc = scf.for %b = [%c0b to %blocks step %c1b](%sum = %c0f : f32) -> (f32) {
-      %b_ok = index.assume %b [lt(%b, 64)] : index
+      %b_ok = index.assume %b [lt(%b, 16)] : index
       %within = index.mul %lane_ok, %c4 : index
-      %channel0 = index.madd %b_ok, %c32, %within : index
+      %channel0 = index.madd %b_ok, %c128, %within : index
       %channel = index.assume %channel0 [range(%channel0, 0, 2044)] : index
       %xv = vector.load %xview[%tok, %channel] : view<[%capacity]x2048xbf16> -> vector<4xbf16>
       %wv = vector.load %wview[%row, %channel] : view<64x2048xbf16> -> vector<4xbf16>
@@ -705,9 +704,8 @@ kernel.def @qwen_coder_bf16_lm_head() requires [#target.subgroup.size<32>] {
   %wview = buffer.view %weight[%origin] : buffer -> view<151936x2048xbf16>
   %oview = buffer.view %output[%origin] : buffer -> view<[%capacity]x151936xbf16>
   %c0b = index.constant 0 : index
-  %c2048 = index.constant 2048 : index
   %c1b = index.constant 1 : index
-  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
   %c4 = index.constant 4 : index
   %c0f = scalar.constant 0.0 : f32
   scf.for %task = [%global to %total step %stride] {
@@ -715,11 +713,11 @@ kernel.def @qwen_coder_bf16_lm_head() requires [#target.subgroup.size<32>] {
     %row0 = index.rem %task, %c151936 : index
     %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
     %row = index.assume %row0 [lt(%row0, 151936)] : index
-    %blocks = index.div %c2048, %c32 : index
+    %blocks = index.constant 16 : index
     %acc = scf.for %b = [%c0b to %blocks step %c1b](%sum = %c0f : f32) -> (f32) {
-      %b_ok = index.assume %b [lt(%b, 64)] : index
+      %b_ok = index.assume %b [lt(%b, 16)] : index
       %within = index.mul %lane_ok, %c4 : index
-      %channel0 = index.madd %b_ok, %c32, %within : index
+      %channel0 = index.madd %b_ok, %c128, %within : index
       %channel = index.assume %channel0 [range(%channel0, 0, 2044)] : index
       %xv = vector.load %xview[%tok, %channel] : view<[%capacity]x2048xbf16> -> vector<4xbf16>
       %wv = vector.load %wview[%row, %channel] : view<151936x2048xbf16> -> vector<4xbf16>

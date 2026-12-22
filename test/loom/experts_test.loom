@@ -1,0 +1,169 @@
+// W8A8 routed-expert projections and combine at the full prefill capacity.
+// Exercises the exact last route (3839), a spill-bank slot beyond the
+// retained prefix, and the final combine row with one guard row after each
+// destination.
+
+kernel.decl @qwen_coder_expert_gate_up() launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer)
+kernel.decl @qwen_coder_expert_down() launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer)
+kernel.decl @qwen_coder_experts_combine() launch(%epoch: buffer, %routed: buffer, %weights: buffer, %shared: buffer, %shared_gate: buffer, %output: buffer, %directory: buffer, %publish: i32)
+
+kernel.def @setup_tasks() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%epoch: buffer, %tasks: buffer, %slot: i32, %route: i32) {
+  %origin = index.constant 0 : offset
+  %c4 = index.constant 4 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+  %record = buffer.view %tasks[%c4] : buffer -> view<6xi32>
+  %c384 = scalar.constant 384 : i32
+  %c1 = scalar.constant 1 : i32
+  %c0 = scalar.constant 0 : i32
+  view.store %c384, %header[0] : i32, view<3xi32>
+  view.store %c1, %header[1] : i32, view<3xi32>
+  view.store %c1, %header[2] : i32, view<3xi32>
+  view.store %c1, %task_header[0] : i32, view<1xi32>
+  view.store %slot, %record[0] : i32, view<6xi32>
+  view.store %c1, %record[1] : i32, view<6xi32>
+  view.store %route, %record[2] : i32, view<6xi32>
+  view.store %c0, %record[3] : i32, view<6xi32>
+  view.store %c0, %record[4] : i32, view<6xi32>
+  view.store %c0, %record[5] : i32, view<6xi32>
+  kernel.return
+}
+
+check.case public @gate_up_last_route_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(-7) : tensor<3xi32>
+  %tasks = check.generate.fill value(-7) : tensor<7xi32>
+  %slot = check.literal value(0) : i32
+  %route = check.literal value(3839) : i32
+  kernel.launch @setup_tasks(%epoch, %tasks, %slot, %route) : (tensor<3xi32>, tensor<7xi32>, i32, i32)
+  %xcodes = check.generate.fill value(17) : tensor<786432xi8>
+  %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<6144xf32>
+  %gate_backing = check.generate.fill value(3) : tensor<1048705xi8>
+  %gate_bank = check.tensor.view %gate_backing offset(0) : tensor<1048705xi8> -> tensor<1048704xi8>
+  %gate_guard = check.tensor.view %gate_backing offset(1048704) : tensor<1048705xi8> -> tensor<1xi8>
+  %up_bank = check.generate.fill value(5) : tensor<1048704xi8>
+  %hide_backing = check.generate.fill value(127) : tensor<3932161xi8>
+  %hidden = check.tensor.view %hide_backing offset(0) : tensor<3932161xi8> -> tensor<3932160xi8>
+  %guard = check.tensor.view %hide_backing offset(3932160) : tensor<3932161xi8> -> tensor<1xi8>
+  %origin = check.literal value(0) : offset
+  %split = check.literal value(128) : index
+  kernel.launch @qwen_coder_expert_gate_up(%epoch, %tasks, %xcodes, %xscales, %gate_bank, %origin, %up_bank, %origin, %gate_bank, %up_bank, %split, %hidden) : (tensor<3xi32>, tensor<7xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, offset, tensor<1048704xi8>, tensor<1048704xi8>, index, tensor<3932160xi8>)
+  %expected_guard = check.generate.fill value(127) : tensor<1xi8>
+  %expected_gate_guard = check.generate.fill value(3) : tensor<1xi8>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1xi8>
+  check.expect.bitwise actual(%gate_guard) expected(%expected_gate_guard) : tensor<1xi8>
+  check.return
+}
+
+check.case public @gate_up_spill_slot_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(-7) : tensor<3xi32>
+  %tasks = check.generate.fill value(-7) : tensor<7xi32>
+  %slot = check.literal value(131) : i32
+  %route = check.literal value(3839) : i32
+  kernel.launch @setup_tasks(%epoch, %tasks, %slot, %route) : (tensor<3xi32>, tensor<7xi32>, i32, i32)
+  %xcodes = check.generate.fill value(17) : tensor<786432xi8>
+  %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<6144xf32>
+  %gate_bank = check.generate.fill value(3) : tensor<1048704xi8>
+  %up_bank = check.generate.fill value(5) : tensor<1048704xi8>
+  %spill_gate_backing = check.generate.fill value(7) : tensor<4194817xi8>
+  %spill_gate = check.tensor.view %spill_gate_backing offset(0) : tensor<4194817xi8> -> tensor<4194816xi8>
+  %spill_gate_guard = check.tensor.view %spill_gate_backing offset(4194816) : tensor<4194817xi8> -> tensor<1xi8>
+  %spill_up_backing = check.generate.fill value(9) : tensor<4194817xi8>
+  %spill_up = check.tensor.view %spill_up_backing offset(0) : tensor<4194817xi8> -> tensor<4194816xi8>
+  %spill_up_guard = check.tensor.view %spill_up_backing offset(4194816) : tensor<4194817xi8> -> tensor<1xi8>
+  %hide_backing = check.generate.fill value(127) : tensor<3932161xi8>
+  %hidden = check.tensor.view %hide_backing offset(0) : tensor<3932161xi8> -> tensor<3932160xi8>
+  %guard = check.tensor.view %hide_backing offset(3932160) : tensor<3932161xi8> -> tensor<1xi8>
+  %origin = check.literal value(0) : offset
+  %split = check.literal value(128) : index
+  kernel.launch @qwen_coder_expert_gate_up(%epoch, %tasks, %xcodes, %xscales, %gate_bank, %origin, %up_bank, %origin, %spill_gate, %spill_up, %split, %hidden) : (tensor<3xi32>, tensor<7xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, offset, tensor<4194816xi8>, tensor<4194816xi8>, index, tensor<3932160xi8>)
+  %expected_guard = check.generate.fill value(127) : tensor<1xi8>
+  %expected_spill_gate = check.generate.fill value(7) : tensor<1xi8>
+  %expected_spill_up = check.generate.fill value(9) : tensor<1xi8>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1xi8>
+  check.expect.bitwise actual(%spill_gate_guard) expected(%expected_spill_gate) : tensor<1xi8>
+  check.expect.bitwise actual(%spill_up_guard) expected(%expected_spill_up) : tensor<1xi8>
+  check.return
+}
+
+check.case public @down_last_route_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(-7) : tensor<3xi32>
+  %tasks = check.generate.fill value(-7) : tensor<7xi32>
+  %slot = check.literal value(0) : i32
+  %route = check.literal value(3839) : i32
+  kernel.launch @setup_tasks(%epoch, %tasks, %slot, %route) : (tensor<3xi32>, tensor<7xi32>, i32, i32)
+  %route_codes = check.generate.fill value(19) : tensor<1966080xi8>
+  %route_scales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<15360xf32>
+  %down_backing = check.generate.fill value(7) : tensor<1048705xi8>
+  %down_bank = check.tensor.view %down_backing offset(0) : tensor<1048705xi8> -> tensor<1048704xi8>
+  %down_guard = check.tensor.view %down_backing offset(1048704) : tensor<1048705xi8> -> tensor<1xi8>
+  %out_backing = check.generate.fill value(127) : tensor<15728641xi8>
+  %out = check.tensor.view %out_backing offset(0) : tensor<15728641xi8> -> tensor<15728640xi8>
+  %guard = check.tensor.view %out_backing offset(15728640) : tensor<15728641xi8> -> tensor<1xi8>
+  %origin = check.literal value(0) : offset
+  %split = check.literal value(128) : index
+  kernel.launch @qwen_coder_expert_down(%epoch, %tasks, %route_codes, %route_scales, %down_bank, %origin, %down_bank, %split, %out) : (tensor<3xi32>, tensor<7xi32>, tensor<1966080xi8>, tensor<15360xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, index, tensor<15728640xi8>)
+  %expected_guard = check.generate.fill value(127) : tensor<1xi8>
+  %expected_down_guard = check.generate.fill value(7) : tensor<1xi8>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1xi8>
+  check.expect.bitwise actual(%down_guard) expected(%expected_down_guard) : tensor<1xi8>
+  check.return
+}
+
+check.case public @down_spill_slot_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(-7) : tensor<3xi32>
+  %tasks = check.generate.fill value(-7) : tensor<7xi32>
+  %slot = check.literal value(131) : i32
+  %route = check.literal value(3839) : i32
+  kernel.launch @setup_tasks(%epoch, %tasks, %slot, %route) : (tensor<3xi32>, tensor<7xi32>, i32, i32)
+  %route_codes = check.generate.fill value(19) : tensor<1966080xi8>
+  %route_scales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<15360xf32>
+  %down_bank = check.generate.fill value(7) : tensor<1048704xi8>
+  %spill_backing = check.generate.fill value(11) : tensor<4194817xi8>
+  %spill_down = check.tensor.view %spill_backing offset(0) : tensor<4194817xi8> -> tensor<4194816xi8>
+  %spill_guard = check.tensor.view %spill_backing offset(4194816) : tensor<4194817xi8> -> tensor<1xi8>
+  %out_backing = check.generate.fill value(127) : tensor<15728641xi8>
+  %out = check.tensor.view %out_backing offset(0) : tensor<15728641xi8> -> tensor<15728640xi8>
+  %guard = check.tensor.view %out_backing offset(15728640) : tensor<15728641xi8> -> tensor<1xi8>
+  %origin = check.literal value(0) : offset
+  %split = check.literal value(128) : index
+  kernel.launch @qwen_coder_expert_down(%epoch, %tasks, %route_codes, %route_scales, %down_bank, %origin, %spill_down, %split, %out) : (tensor<3xi32>, tensor<7xi32>, tensor<1966080xi8>, tensor<15360xf32>, tensor<1048704xi8>, offset, tensor<4194816xi8>, index, tensor<15728640xi8>)
+  %expected_guard = check.generate.fill value(127) : tensor<1xi8>
+  %expected_spill_guard = check.generate.fill value(11) : tensor<1xi8>
+  check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1xi8>
+  check.expect.bitwise actual(%spill_guard) expected(%expected_spill_guard) : tensor<1xi8>
+  check.return
+}
+
+check.case public @experts_combine_full_capacity_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(384) : tensor<3xi32>
+  %routed = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<3840x2048xbf16>
+  %weights = check.generate.iota offset(0.125) step(0.0078125) period(31) : tensor<384x10xf32>
+  %shared = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x2048xbf16>
+  %shared_gate = check.generate.iota offset(0.25) step(0.03125) period(13) : tensor<384xf32>
+  %out_backing = check.generate.fill value(127) : tensor<1572865xi8>
+  %out = check.tensor.view %out_backing offset(0) : tensor<1572865xi8> -> tensor<1572864xi8>
+  %out_guard = check.tensor.view %out_backing offset(1572864) : tensor<1572865xi8> -> tensor<1xi8>
+  %dir_backing = check.generate.fill value(127) : tensor<8449xi8>
+  %prefix = check.tensor.view %dir_backing offset(0) : tensor<8449xi8> -> tensor<4096xi8>
+  %dir = check.tensor.view %dir_backing offset(4096) : tensor<8449xi8> -> tensor<4352xi8>
+  %dir_guard = check.tensor.view %dir_backing offset(8448) : tensor<8449xi8> -> tensor<1xi8>
+  %pub = check.literal value(1) : i32
+  kernel.launch @qwen_coder_experts_combine(%epoch, %routed, %weights, %shared, %shared_gate, %out, %dir, %pub) : (tensor<3xi32>, tensor<3840x2048xbf16>, tensor<384x10xf32>, tensor<384x2048xbf16>, tensor<384xf32>, tensor<1572864xi8>, tensor<4352xi8>, i32)
+  %expected_guard = check.generate.fill value(127) : tensor<1xi8>
+  %expected_prefix = check.generate.fill value(127) : tensor<4096xi8>
+  check.expect.bitwise actual(%out_guard) expected(%expected_guard) : tensor<1xi8>
+  check.expect.bitwise actual(%dir_guard) expected(%expected_guard) : tensor<1xi8>
+  check.expect.bitwise actual(%prefix) expected(%expected_prefix) : tensor<4096xi8>
+  %actual_word1 = check.tensor.view %dir_backing offset(4096) : tensor<8449xi8> -> tensor<1xi8>
+  %expected_one = check.generate.fill value(1) : tensor<1xi8>
+  check.expect.bitwise actual(%actual_word1) expected(%expected_one) : tensor<1xi8>
+  check.return
+}

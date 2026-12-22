@@ -1,0 +1,18 @@
+// Token-plane sizing rounds any submitted token count up to an even pair.
+
+func.decl pure @qwen38.padded_tokens(%tokens: i64) -> (i64)
+
+check.case public @padded_tokens_rounds_to_even_pair {
+  %v383 = check.literal value(383) : i64
+  %v384 = check.literal value(384) : i64
+  %v385 = check.literal value(385) : i64
+  %a383 = func.call pure @qwen38.padded_tokens(%v383) : (i64) -> (i64)
+  %a384 = func.call pure @qwen38.padded_tokens(%v384) : (i64) -> (i64)
+  %a385 = func.call pure @qwen38.padded_tokens(%v385) : (i64) -> (i64)
+  %e384 = check.literal value(384) : i64
+  %e386 = check.literal value(386) : i64
+  check.expect.bitwise actual(%a383) expected(%e384) : i64
+  check.expect.bitwise actual(%a384) expected(%e384) : i64
+  check.expect.bitwise actual(%a385) expected(%e386) : i64
+  check.return
+}

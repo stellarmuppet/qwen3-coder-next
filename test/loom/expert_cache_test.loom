@@ -1,0 +1,75 @@
+// Expert-cache route planning and fill/fill-split kernels. The full-capacity
+// case uses the exact production directory and task-table extents with guard
+// regions after each destination. The small roundtrip checks the copy of
+// pinned and spill destinations for a compact geometry.
+
+kernel.decl @flash_next_cache_routes(%enabled: i1) launch(%distance: index, %state: buffer, %epoch: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer)
+
+func.decl @expert_cache_routes(%capacity: index, %tokens: index, %routes_per_token: index, %keys: index, %record_rows: index, %layer: index, %layers: index, %retained: index, %state: buffer, %ids: buffer, %grouped: i1, %ranks: buffer, %tasks: buffer)
+func.decl @expert_cache_fill_split(%keys: index, %slots: index, %gate_bytes: offset, %up_bytes: offset, %down_bytes: offset, %state: buffer, %src_g: buffer, %src_u: buffer, %src_d: buffer, %dst_g: buffer, %dst_u: buffer, %dst_d: buffer, %split: index, %spill_g: buffer, %spill_u: buffer, %spill_d: buffer)
+
+kernel.def @small_routes() {
+  %c1 = index.constant 1 : index
+  %c16 = index.constant 16 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c16, %c1, %c1) : index
+} launch(%state: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %grouped = scalar.constant true : i1
+  func.call @expert_cache_routes(%c4, %c4, %c4, %c16, %c4, %c0, %c1, %c4, %state, %ids, %grouped, %ranks, %tasks) : (index, index, index, index, index, index, index, index, buffer, buffer, i1, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @small_fill() {
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c4, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%state: buffer, %src: buffer, %dst: buffer, %spill: buffer) {
+  %c4 = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %c16448 = index.constant 16448 : offset
+  func.call @expert_cache_fill_split(%c16, %c16, %c16448, %c16448, %c16448, %state, %src, %src, %src, %dst, %dst, %dst, %c4, %spill, %spill, %spill) : (index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+check.case public @cache_routes_full_capacity_guards {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %enabled = check.literal value(true) : i1
+  %distance = check.literal value(1) : index
+  %epoch = check.generate.fill value(384) : tensor<3xi32>
+  %ids = check.generate.iota offset(0) step(1) period(512) : tensor<3840xi32>
+  %ranks = check.generate.fill value(-7) : tensor<3840xi32>
+  %state_backing = check.generate.fill value(127) : tensor<4608xi8>
+  %state = check.tensor.view %state_backing offset(0) : tensor<4608xi8> -> tensor<4352xi8>
+  %state_guard = check.tensor.view %state_backing offset(4352) : tensor<4608xi8> -> tensor<256xi8>
+  %tasks_backing = check.generate.fill value(-7) : tensor<8897xi32>
+  %tasks = check.tensor.view %tasks_backing offset(0) : tensor<8897xi32> -> tensor<8833xi32>
+  %tasks_guard = check.tensor.view %tasks_backing offset(35332) : tensor<8897xi32> -> tensor<64xi32>
+  kernel.launch @flash_next_cache_routes[%enabled](%distance, %state, %epoch, %ids, %ranks, %tasks) : [i1](index, tensor<4352xi8>, tensor<3xi32>, tensor<3840xi32>, tensor<3840xi32>, tensor<8833xi32>)
+  %expected_state_guard = check.generate.fill value(127) : tensor<256xi8>
+  %expected_tasks_guard = check.generate.fill value(-7) : tensor<64xi32>
+  check.expect.bitwise actual(%state_guard) expected(%expected_state_guard) : tensor<256xi8>
+  check.expect.bitwise actual(%tasks_guard) expected(%expected_tasks_guard) : tensor<64xi32>
+  check.return
+}
+
+check.case public @small_cache_roundtrip {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %state = check.generate.fill value(0) : tensor<136xi8>
+  %ids = check.generate.iota offset(0) step(1) period(16) : tensor<16xi32>
+  %ranks = check.generate.fill value(-7) : tensor<16xi32>
+  %tasks = check.generate.fill value(-7) : tensor<97xi32>
+  kernel.launch @small_routes(%state, %ids, %ranks, %tasks) : (tensor<136xi8>, tensor<16xi32>, tensor<16xi32>, tensor<97xi32>)
+  %src = check.generate.iota offset(1) step(1) period(1000003) : tensor<65792xi32>
+  %dst = check.generate.fill value(0) : tensor<16448xi32>
+  %spill = check.generate.fill value(0) : tensor<49344xi32>
+  kernel.launch @small_fill(%state, %src, %dst, %spill) : (tensor<136xi8>, tensor<65792xi32>, tensor<16448xi32>, tensor<49344xi32>)
+  %expected_dst = check.tensor.view %src offset(0) : tensor<65792xi32> -> tensor<16448xi32>
+  %expected_spill = check.tensor.view %src offset(65792) : tensor<65792xi32> -> tensor<49344xi32>
+  check.expect.bitwise actual(%dst) expected(%expected_dst) : tensor<16448xi32>
+  check.expect.bitwise actual(%spill) expected(%expected_spill) : tensor<49344xi32>
+  check.return
+}

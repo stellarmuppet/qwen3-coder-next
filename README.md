@@ -29,7 +29,11 @@ program/                         package source programs
   service/                       shared text service v2 plumbing
 motif/                           linear, tensor, and sequence motifs
 docs/                            design and bring-up notes
-test/                            end-to-end smoke checks
+test/                            smoke and boundary checks
+  loom/                          Loom check.case kernel unit tests
+  run_loom_unit.py               builds libraries and runs loom/ checks
+  prefill_boundary.py            live-server exact-capacity regression
+  smoke_chat.py                  live-server chat/tool smoke checks
 ```
 
 ## Requirements
@@ -56,8 +60,11 @@ test/                            end-to-end smoke checks
 
 The first inference request materializes the checkpoint, including reading the
 host-paged routed-expert banks from the checkpoint path. On the development
-host those files live on the SATA `/archive` SSD, so cold warmup takes roughly
-1-2 minutes; the server is idle once warmup completes.
+host the package symlinks point at a verified local copy under
+`/home/stella/workspace/checkpoints/huggingface/Qwen/Qwen3-Coder-Next-FP8/da6e2ed27304dd39abadd9c82ef50e8de67bdd4c/`
+(ignored by git); the cold copy on the SATA `/archive` SSD is the durable
+origin. Cold warmup takes roughly 1-2 minutes; the server is idle once warmup
+completes.
 
 The `fp8-paged` variant in `model.json` sets `qwen_coder.experts.host_layers`
 to `40`: the W7900 driver exposes only `62.57 GiB` of GTT-visible host memory,
@@ -69,11 +76,19 @@ routed-expert bank.
 
 ## Validation
 
-Smoke-test a running server with the standard-library-only script:
+Smoke-test a running server with the standard-library-only scripts:
 
 ```sh
 python3 test/smoke_chat.py --url http://127.0.0.1:18080
+python3 test/prefill_boundary.py --url http://127.0.0.1:18080
+```
+
+The kernel checks build their own bytecode libraries under the git-ignored
+`scratch/loom-test/` directory and run one GPU process at a time:
+
+```sh
+python3 test/run_loom_unit.py --device=amdgpu://1
 ```
 
 See `docs/porting-notes.md` for the verified numerical contract, hardware
-limits, and validation record.
+limits, regression history, and validation record.

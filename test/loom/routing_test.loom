@@ -1,0 +1,44 @@
+// Full-capacity guards for router/shared-expert projection and top-k
+// selection.
+
+kernel.decl @route_project_shared(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer)
+kernel.decl @route_select(%active_rows: index) launch(%span_arg: buffer, %logits_arg: buffer, %ids_arg: buffer, %weights_arg: buffer)
+
+check.case public @route_project_shared_full_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(384) : tensor<3xi32>
+  %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x2048xbf16>
+  %route_w = check.generate.iota offset(-0.25) step(0.00390625) period(97) : tensor<512x2048xf32>
+  %shared_w = check.generate.iota offset(0.25) step(0.00390625) period(83) : tensor<2048xf32>
+  %logits_backing = check.generate.fill value(-7.0) : tensor<196609xf32>
+  %logits = check.tensor.view %logits_backing offset(0) : tensor<196609xf32> -> tensor<98304xf32>
+  %logits_guard = check.tensor.view %logits_backing offset(786432) : tensor<196609xf32> -> tensor<1xf32>
+  %gate_backing = check.generate.fill value(-7.0) : tensor<385xf32>
+  %gate = check.tensor.view %gate_backing offset(0) : tensor<385xf32> -> tensor<384xf32>
+  %gate_guard = check.tensor.view %gate_backing offset(1536) : tensor<385xf32> -> tensor<1xf32>
+  %active = check.literal value(384) : index
+  kernel.launch @route_project_shared[%active](%epoch, %input, %route_w, %shared_w, %logits, %gate) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<512x2048xf32>, tensor<2048xf32>, tensor<98304xf32>, tensor<384xf32>)
+  %expected = check.generate.fill value(-7.0) : tensor<1xf32>
+  check.expect.bitwise actual(%logits_guard) expected(%expected) : tensor<1xf32>
+  check.expect.bitwise actual(%gate_guard) expected(%expected) : tensor<1xf32>
+  check.return
+}
+
+check.case public @route_select_full_guard {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(384) : tensor<3xi32>
+  %logits = check.generate.iota offset(-0.5) step(0.00390625) period(997) : tensor<384x512xf32>
+  %ids_backing = check.generate.fill value(-7) : tensor<3841xi32>
+  %ids = check.tensor.view %ids_backing offset(0) : tensor<3841xi32> -> tensor<3840xi32>
+  %ids_guard = check.tensor.view %ids_backing offset(15360) : tensor<3841xi32> -> tensor<1xi32>
+  %weights_backing = check.generate.fill value(-7.0) : tensor<3841xf32>
+  %weights = check.tensor.view %weights_backing offset(0) : tensor<3841xf32> -> tensor<3840xf32>
+  %weights_guard = check.tensor.view %weights_backing offset(15360) : tensor<3841xf32> -> tensor<1xf32>
+  %active = check.literal value(384) : index
+  kernel.launch @route_select[%active](%epoch, %logits, %ids, %weights) : [index](tensor<3xi32>, tensor<384x512xf32>, tensor<3840xi32>, tensor<3840xf32>)
+  %expected_i = check.generate.fill value(-7) : tensor<1xi32>
+  %expected_f = check.generate.fill value(-7.0) : tensor<1xf32>
+  check.expect.bitwise actual(%ids_guard) expected(%expected_i) : tensor<1xi32>
+  check.expect.bitwise actual(%weights_guard) expected(%expected_f) : tensor<1xf32>
+  check.return
+}
