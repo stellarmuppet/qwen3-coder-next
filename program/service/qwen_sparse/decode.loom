@@ -15,6 +15,7 @@ config.decl @qwen_coder.experts.retained : %value: index where [range(%value, 0,
 config.decl @qwen_coder.rows : %value: index where [range(%value, 1, 1024)]
 
 func.decl pure @qwen_coder_overflow_bytes(%tokens: index, %retained: index) -> (offset)
+func.decl pure @qwen_coder_attention_partial_slots(%capacity: index) -> (index)
 
 kernel.decl @flash_next_map_tokens(%neural_enabled: i1) launch(%epoch: buffer, %mapping: buffer)
 
@@ -41,6 +42,8 @@ kernel.decl @qwen_coder_gdn_layout(%active_tokens: index) launch(%epoch: buffer,
 kernel.decl @qwen_coder_attn_q_prepare(%active_tokens: index) launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer)
 kernel.decl @qwen_coder_attn_kv_prepare(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
 kernel.decl @qwen_coder_attention(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer)
+kernel.decl @qwen_coder_attention_partial(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %partials: buffer)
+kernel.decl @qwen_coder_attention_merge(%active_tokens: index) launch(%epoch: buffer, %gate: buffer, %output: buffer, %partials: buffer)
 kernel.decl @qwen_coder_expert_gate_up(%work_count: index) launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer)
 kernel.decl @qwen_coder_expert_down(%work_count: index) launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer)
 kernel.decl @qwen_coder_experts_combine(%active_tokens: index) launch(%epoch: buffer, %routed: buffer, %weights: buffer, %shared: buffer, %shared_gate: buffer, %output: buffer, %directory: buffer, %publish: i32)
@@ -80,6 +83,7 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
   %c2048 = index.constant 2048 : index
   %c4096 = index.constant 4096 : index
   %c8192 = index.constant 8192 : index
+  %c8256o = index.constant 8256 : offset
   %c12288 = index.constant 12288 : index
   %c151936 = index.constant 151936 : index
   %c4352 = index.constant 4352 : offset
@@ -190,6 +194,9 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
   %c303872o = index.constant 303872 : offset
   %bytes_logits = index.scale %span_cap, %c303872o : index, offset -> offset
   %logits = buffer.alloca<global> align(256) %bytes_logits : buffer
+  %partial_slots = func.call pure @qwen_coder_attention_partial_slots(%capacity) : (index) -> (index)
+  %partials_bytes = index.scale %partial_slots, %c8256o : index, offset -> offset
+  %attn_partials = buffer.alloca<global> align(256) %partials_bytes : buffer
   // Expert task table size: 4 + min(routes, routes/4 + 512) * 24.
   %full_records = index.div %route_capacity, %c4 : index
   %pop_bound = index.add %full_records, %c512 : index
@@ -269,7 +276,8 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
       %plane_origin_i = index.mul %group, %plane_bytes_i : index
       %plane_origin = index.cast %plane_origin_i : index to offset
       kernel.launch @qwen_coder_attn_kv_prepare[%active_tokens](%epoch, %kproj, %vproj, %k_norm_weight, %state, %rows, %mapping, %plane_origin) : [index](buffer, buffer, buffer, view<256xf32>, buffer, buffer, buffer, offset)
-      kernel.launch @qwen_coder_attention[%active_tokens](%epoch, %query, %gate, %state, %rows, %mapping, %plane_origin, %attn_out) : [index](buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
+      kernel.launch @qwen_coder_attention_partial[%active_tokens](%epoch, %query, %state, %rows, %mapping, %plane_origin, %attn_partials) : [index](buffer, buffer, buffer, buffer, buffer, offset, buffer)
+      kernel.launch @qwen_coder_attention_merge[%active_tokens](%epoch, %gate, %attn_out, %attn_partials) : [index](buffer, buffer, buffer, buffer)
       kernel.launch @qwen_coder_quantize_4096[%active_tokens](%epoch, %attn_out, %codes4096, %scales4096) : [index](buffer, buffer, buffer, buffer)
       kernel.launch @qwen_coder_fp8_linear_4096_2048[%active_tokens](%epoch, %codes4096, %scales4096, %o_weight, %o_scales, %proj_out) : [index](buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
     } else {

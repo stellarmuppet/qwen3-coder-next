@@ -102,6 +102,7 @@ TESTS = [
     ("linear_guard_test.loom", "linear", "amdgpu:gfx11-generic", True),
     ("fusion_test.loom", "fusion", "amdgpu:gfx11-generic", True),
     ("attention_test.loom", "attention", "amdgpu:gfx11-generic", True),
+    ("attention_tiled_test.loom", "attention", "amdgpu:gfx11-generic", True),
     ("gdn_test.loom", "gdn", "amdgpu:gfx11-generic", True),
     ("experts_test.loom", "experts", "amdgpu:gfx11-generic", True),
     ("experts_numeric_test.loom", "experts", "amdgpu:gfx11-generic", True),

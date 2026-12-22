@@ -388,3 +388,302 @@ kernel.def @qwen_coder_attention(%active_tokens: index) {
   }
   kernel.return
 }
+
+// Attention launch helpers: split long-context decode across KV pages while
+// keeping multi-token prefill epochs on one workgroup per token and KV head.
+func.def public pure inline @qwen_coder_attention_splits(%tokens: index) -> (index) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  %target = index.constant 128 : index
+  %owners = index.mul %tokens, %c2 : index
+  %denom = index.max %owners, %c1 : index
+  %available = index.div %target, %denom : index
+  %capped = index.min %available, %c64 : index
+  %splits = index.max %capped, %c1 : index
+  func.return %splits : index
+}
+
+func.def public pure inline @qwen_coder_attention_partial_slots(%capacity: index) -> (index) {
+  %c2 = index.constant 2 : index
+  %c128 = index.constant 128 : index
+  %twice = index.mul %capacity, %c2 : index
+  %slots = index.max %twice, %c128 : index
+  func.return %slots : index
+}
+
+// GQA-coalesced paged attention partials. One 256-thread workgroup owns one
+// (token, KV head, page-partition) task. Its eight 32-lane subgroups own the
+// eight query heads sharing that KV head, so every K/V tile is loaded once per
+// workgroup. Query, key, and value values remain BF16 in storage and F32 in
+// accumulation; only the work partitioning and vector reduction order change.
+kernel.def @qwen_coder_attention_partial(%active_tokens: index) requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  %capacity = config.get @flash_next.token_count : index
+  %tokens = index.assume %active_tokens [range(%active_tokens, 0, %capacity)] : index
+  %splits = func.call pure @qwen_coder_attention_splits(%tokens) : (index) -> (index)
+  %c2 = index.constant 2 : index
+  %owners = index.mul %tokens, %c2 : index
+  %total0 = index.mul %owners, %splits : index
+  %total = index.assume %total0 [range(%total0, 0, 2147483647)] : index
+  %workers = index.max %total, %c1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %query: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %partials: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %context = config.get @flash_next.context_capacity : index
+  %pool = config.get @flash_next.pool_capacity : index
+  %row_count = config.get @qwen_coder.rows : index
+  %slots = func.call pure @qwen_coder_attention_partial_slots(%capacity) : (index) -> (index)
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %splits = func.call pure @qwen_coder_attention_splits(%tokens) : (index) -> (index)
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c63 = index.constant 63 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %c257 = index.constant 257 : index
+  %c264 = index.constant 264 : index
+  %c512 = index.constant 512 : index
+  %c1024 = index.constant 1024 : index
+  %c0f = scalar.constant 0.0 : f32
+  %neginf = scalar.constant -inf : f32
+  %scale = scalar.constant 0.0625 : f32
+  %z8 = vector.splatf 0.0 : vector<8xf32>
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %owners = index.mul %tokens, %c2 : index
+  %total = index.mul %owners, %splits : index
+  %active_worker = index.cmp ult, %worker, %total : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %warp0 = kernel.subgroup.id : index
+  %warp = index.assume %warp0 [range(%warp0, 0, 7)] : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %dim_base = index.mul %lane, %c8 : index
+  %dim = index.assume %dim_base [lt(%dim_base, %c256)] : index
+  %qview = buffer.view %query[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %cache = buffer.view %state[%plane_origin] : buffer -> view<[%pool]x1024xbf16>
+  %row_table = buffer.view %rows[%origin] : buffer -> view<[%row_count]x5xi64>
+  %map = buffer.view %mapping[%origin] : buffer -> view<[%capacity]x4xi32>
+  %partial_view = buffer.view %partials[%origin] : buffer -> view<[%slots]x8x258xf32>
+  %blocks_per_row = index.div %context, %c64 : index
+  %block_count = index.div %pool, %c64 : index
+  %tile_bytes = index.constant 8448 : offset
+  %k_shared = buffer.alloca<workgroup> align(16) %tile_bytes : buffer
+  %v_shared = buffer.alloca<workgroup> align(16) %tile_bytes : buffer
+  %k_tile = buffer.view %k_shared[%origin] : buffer -> view<16x264xbf16>
+  %v_tile = buffer.view %v_shared[%origin] : buffer -> view<16x264xbf16>
+  scf.if %active_worker {
+    %owner = index.div %worker, %splits : index
+    %split0 = index.rem %worker, %splits : index
+    %split = index.assume %split0 [range(%split0, 0, 63)] : index
+    %kv_head0 = index.rem %owner, %c2 : index
+    %kv_head = index.assume %kv_head0 [range(%kv_head0, 0, 1)] : index
+    %tok0 = index.div %owner, %c2 : index
+    %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
+    %head0 = index.madd %kv_head, %c8, %warp : index
+    %head = index.assume %head0 [lt(%head0, 16)] : index
+    %q_head_base = index.mul %head, %c256 : index
+    %q_index0 = index.add %q_head_base, %dim : index
+    %q_index = index.assume %q_index0 [lt(%q_index0, 4096)] : index
+    %q_raw = vector.load %qview[%tok, %q_index] : view<[%capacity]x4096xbf16> -> vector<8xbf16>
+    %q_vec = vector.extf %q_raw : vector<8xbf16> to vector<8xf32>
+    %pos_word = view.load %map[%tok, 0] : view<[%capacity]x4xi32> -> i32
+    %pos_value = index.cast %pos_word : i32 to index
+    %pos = index.assume %pos_value [range(%pos_value, 0, 262143), ge(%pos_value, 0), lt(%pos_value, %context)] : index
+    %row_word = view.load %map[%tok, 1] : view<[%capacity]x4xi32> -> i32
+    %row_value = index.cast %row_word : i32 to index
+    %row = index.assume %row_value [range(%row_value, 0, 1023), lt(%row_value, %row_count)] : index
+    %map_origin_word = view.load %row_table[%row, 4] : view<[%row_count]x5xi64> -> i64
+    %map_origin_safe = scalar.assume %map_origin_word [range(%map_origin_word, 0, 9223372036854775807)] : i64
+    %map_origin = index.cast %map_origin_safe : i64 to offset
+    %map_row = buffer.view %rows[%map_origin] : buffer -> view<[%blocks_per_row]xi32>
+    %count = index.add %pos, %c1 : index
+    %page_count0 = index.add %count, %c63 : index
+    %page_count = index.div %page_count0, %c64 : index
+    %split_minus_one = index.sub %splits, %c1 : index
+    %rounded_pages = index.add %page_count, %split_minus_one : index
+    %pages_per_split = index.div %rounded_pages, %splits : index
+    %begin0 = index.mul %split, %pages_per_split : index
+    %begin = index.min %begin0, %page_count : index
+    %end0 = index.add %begin, %pages_per_split : index
+    %end = index.min %end0, %page_count : index
+    %kv_head_base = index.mul %kv_head, %c256 : index
+    %final_max, %final_sum, %final_acc = scf.for %page_index = [%begin to %end step %c1](%maxv = %neginf : f32, %sumv = %c0f : f32, %acc = %z8 : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
+      %page_ok = index.assume %page_index [lt(%page_index, %blocks_per_row)] : index
+      %page_word = view.load %map_row[%page_ok] : view<[%blocks_per_row]xi32> -> i32
+      %page_value = index.cast %page_word : i32 to index
+      %page = index.assume %page_value [ge(%page_value, 0), lt(%page_value, %block_count)] : index
+      %page_phys_base = index.mul %page, %c64 : index
+      %page_logical_base = index.mul %page_index, %c64 : index
+      %remaining = index.sub %count, %page_logical_base : index
+      %keys_in_page = index.min %remaining, %c64 : index
+      %page_max, %page_sum, %page_acc = scf.for %offset = [%c0 to %keys_in_page step %c16](%pmax = %maxv : f32, %psum = %sumv : f32, %pacc = %acc : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
+        %tile_remain = index.sub %keys_in_page, %offset : index
+        %tile_count = index.min %tile_remain, %c16 : index
+        scf.for %iteration = [%c0 to %c2 step %c1] unroll {
+          %linear = index.madd %iteration, %c256, %thread : index
+          %r0 = index.div %linear, %c32 : index
+          %chunk0 = index.rem %linear, %c32 : index
+          %row_active = index.cmp ult, %r0, %tile_count : index
+          scf.if %row_active {
+            %r = index.assume %r0 [lt(%r0, %c16)] : index
+            %chunk = index.assume %chunk0 [lt(%chunk0, %c32)] : index
+            %channel0 = index.mul %chunk, %c8 : index
+            %channel = index.assume %channel0 [lt(%channel0, %c256)] : index
+            %phys_off = index.add %offset, %r : index
+            %phys0 = index.add %page_phys_base, %phys_off : index
+            %phys = index.assume %phys0 [ge(%phys0, 0), lt(%phys0, %pool)] : index
+            %k_idx0 = index.add %kv_head_base, %channel : index
+            %k_idx = index.assume %k_idx0 [lt(%k_idx0, %c512)] : index
+            %v_idx0 = index.add %k_idx, %c512 : index
+            %v_idx = index.assume %v_idx0 [lt(%v_idx0, %c1024)] : index
+            %k_raw = vector.load %cache[%phys, %k_idx] : view<[%pool]x1024xbf16> -> vector<8xbf16>
+            vector.store %k_raw, %k_tile[%r, %channel] : vector<8xbf16>, view<16x264xbf16>
+            %v_raw = vector.load %cache[%phys, %v_idx] : view<[%pool]x1024xbf16> -> vector<8xbf16>
+            vector.store %v_raw, %v_tile[%r, %channel] : vector<8xbf16>, view<16x264xbf16>
+          }
+        }
+        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        %tile_max, %tile_sum, %tile_acc = scf.for %key_in_tile = [%c0 to %tile_count step %c1](%tm = %pmax : f32, %ts = %psum : f32, %ta = %pacc : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
+          %tile_row = index.assume %key_in_tile [lt(%key_in_tile, %c16)] : index
+          %k_stored = vector.load %k_tile[%tile_row, %dim] : view<16x264xbf16> -> vector<8xbf16>
+          %k_vec = vector.extf %k_stored : vector<8xbf16> to vector<8xf32>
+          %products = vector.mulf %q_vec, %k_vec : vector<8xf32>
+          %partial = vector.reduce<addf> %products, %c0f : vector<8xf32>, f32
+          %dot = kernel.subgroup.reduce<addf> %partial : f32
+          %score = scalar.mulf %dot, %scale : f32
+          %greater = scalar.cmpf ogt, %score, %tm : f32
+          %newmax = scf.select %greater, %score, %tm : f32
+          %old_diff = scalar.subf %tm, %newmax : f32
+          %corr = scalar.expf<afn> %old_diff : f32
+          %new_diff = scalar.subf %score, %newmax : f32
+          %weight = scalar.expf<afn> %new_diff : f32
+          %v_stored = vector.load %v_tile[%tile_row, %dim] : view<16x264xbf16> -> vector<8xbf16>
+          %v_vec = vector.extf %v_stored : vector<8xbf16> to vector<8xf32>
+          %corr_vec = vector.splat %corr : vector<8xf32>
+          %weight_vec = vector.splat %weight : vector<8xf32>
+          %scaled_acc = vector.mulf %ta, %corr_vec : vector<8xf32>
+          %new_acc = vector.fmaf %weight_vec, %v_vec, %scaled_acc : vector<8xf32>
+          %scaled_sum = scalar.mulf %ts, %corr : f32
+          %new_sum = scalar.addf %scaled_sum, %weight : f32
+          scf.yield %newmax, %new_sum, %new_acc : f32, f32, vector<8xf32>
+        }
+        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        scf.yield %tile_max, %tile_sum, %tile_acc : f32, f32, vector<8xf32>
+      }
+      scf.yield %page_max, %page_sum, %page_acc : f32, f32, vector<8xf32>
+    }
+    %slot = index.assume %worker [lt(%worker, %slots)] : index
+    vector.store %final_acc, %partial_view[%slot, %warp, %dim] : vector<8xf32>, view<[%slots]x8x258xf32>
+    %leader = index.cmp eq, %lane, %c0 : index
+    scf.if %leader {
+      view.store %final_max, %partial_view[%slot, %warp, %c256] : f32, view<[%slots]x8x258xf32>
+      view.store %final_sum, %partial_view[%slot, %warp, %c257] : f32, view<[%slots]x8x258xf32>
+    }
+  }
+  kernel.return
+}
+
+// Combines page-split partial online-softmax states and applies the sigmoid
+// gate. One 256-thread workgroup owns one (token, KV head); each subgroup
+// writes its query head's 256 BF16 output channels.
+kernel.def @qwen_coder_attention_merge(%active_tokens: index) requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  %capacity = config.get @flash_next.token_count : index
+  %tokens = index.assume %active_tokens [range(%active_tokens, 0, %capacity)] : index
+  %c2 = index.constant 2 : index
+  %total0 = index.mul %tokens, %c2 : index
+  %total = index.assume %total0 [range(%total0, 0, 2147483647)] : index
+  %workers = index.max %total, %c1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %gate: buffer, %output: buffer, %partials: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %slots = func.call pure @qwen_coder_attention_partial_slots(%capacity) : (index) -> (index)
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %splits = func.call pure @qwen_coder_attention_splits(%tokens) : (index) -> (index)
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c8 = index.constant 8 : index
+  %c256 = index.constant 256 : index
+  %c257 = index.constant 257 : index
+  %c0f = scalar.constant 0.0 : f32
+  %neginf = scalar.constant -inf : f32
+  %z8 = vector.splatf 0.0 : vector<8xf32>
+  %worker = kernel.workgroup.id<x> : index
+  %owners = index.mul %tokens, %c2 : index
+  %active_worker = index.cmp ult, %worker, %owners : index
+  %warp0 = kernel.subgroup.id : index
+  %warp = index.assume %warp0 [range(%warp0, 0, 7)] : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %dim_base = index.mul %lane, %c8 : index
+  %dim = index.assume %dim_base [lt(%dim_base, %c256)] : index
+  %gview = buffer.view %gate[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %oview = buffer.view %output[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %partial_view = buffer.view %partials[%origin] : buffer -> view<[%slots]x8x258xf32>
+  scf.if %active_worker {
+    %kv_head0 = index.rem %worker, %c2 : index
+    %kv_head = index.assume %kv_head0 [range(%kv_head0, 0, 1)] : index
+    %tok0 = index.div %worker, %c2 : index
+    %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
+    %head0 = index.madd %kv_head, %c8, %warp : index
+    %head = index.assume %head0 [lt(%head0, 16)] : index
+    %q_head_base = index.mul %head, %c256 : index
+    %q_index0 = index.add %q_head_base, %dim : index
+    %q_index = index.assume %q_index0 [lt(%q_index0, 4096)] : index
+    %slot_base = index.mul %worker, %splits : index
+    %final_max, %final_sum, %final_acc = scf.for %split = [%c0 to %splits step %c1](%maxv = %neginf : f32, %sumv = %c0f : f32, %acc = %z8 : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
+      %slot0 = index.add %slot_base, %split : index
+      %slot = index.assume %slot0 [lt(%slot0, %slots)] : index
+      %partial_sum = view.load %partial_view[%slot, %warp, %c257] : view<[%slots]x8x258xf32> -> f32
+      %nonzero = scalar.cmpf ogt, %partial_sum, %c0f : f32
+      %merged_max, %merged_sum, %merged_acc = scf.if %nonzero -> (f32, f32, vector<8xf32>) {
+        %partial_max = view.load %partial_view[%slot, %warp, %c256] : view<[%slots]x8x258xf32> -> f32
+        %partial_acc = vector.load %partial_view[%slot, %warp, %dim] : view<[%slots]x8x258xf32> -> vector<8xf32>
+        %greater = scalar.cmpf ogt, %partial_max, %maxv : f32
+        %newmax = scf.select %greater, %partial_max, %maxv : f32
+        %old_diff = scalar.subf %maxv, %newmax : f32
+        %old_scale = scalar.expf<afn> %old_diff : f32
+        %block_diff = scalar.subf %partial_max, %newmax : f32
+        %block_scale = scalar.expf<afn> %block_diff : f32
+        %rescaled_sum = scalar.mulf %sumv, %old_scale : f32
+        %scaled_sum = scalar.mulf %partial_sum, %block_scale : f32
+        %new_sum = scalar.addf %rescaled_sum, %scaled_sum : f32
+        %old_scale_vec = vector.splat %old_scale : vector<8xf32>
+        %block_scale_vec = vector.splat %block_scale : vector<8xf32>
+        %rescaled_acc = vector.mulf %acc, %old_scale_vec : vector<8xf32>
+        %scaled_acc = vector.mulf %partial_acc, %block_scale_vec : vector<8xf32>
+        %new_acc = vector.addf %rescaled_acc, %scaled_acc : vector<8xf32>
+        scf.yield %newmax, %new_sum, %new_acc : f32, f32, vector<8xf32>
+      } else {
+        scf.yield %maxv, %sumv, %acc : f32, f32, vector<8xf32>
+      }
+      scf.yield %merged_max, %merged_sum, %merged_acc : f32, f32, vector<8xf32>
+    }
+    %sum_vec = vector.splat %final_sum : vector<8xf32>
+    %out_vec = vector.divf %final_acc, %sum_vec : vector<8xf32>
+    %g_raw = vector.load %gview[%tok, %q_index] : view<[%capacity]x4096xbf16> -> vector<8xbf16>
+    %g_vec = vector.extf %g_raw : vector<8xbf16> to vector<8xf32>
+    %gated = vector.mulf %out_vec, %g_vec : vector<8xf32>
+    %packed = vector.fptrunc %gated : vector<8xf32> to vector<8xbf16>
+    vector.store %packed, %oview[%tok, %q_index] : vector<8xbf16>, view<[%capacity]x4096xbf16>
+  }
+  kernel.return
+}

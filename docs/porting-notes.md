@@ -194,6 +194,48 @@ median): `fp8_in_proj_qkvz` 52.55 -> 49.02 us, `fp8_linear_4096_2048`
 `bf16_in_proj_ba` 4.01 -> 3.52 us, `expert_gate_up` 65.76 -> 51.24 us,
 `expert_down` 32.67 -> 29.28 us, and router projection 6.56 -> 6.08 us.
 
+## Conservative long-context attention step
+
+The next attention step keeps the existing cache format and precision contract:
+BF16 K/V storage, F32 scores, online softmax, F32 output accumulation, and BF16
+publication. It changes work partitioning and memory access rather than numeric
+format:
+
+- **GQA-coalesced workgroups**: one 256-thread workgroup owns one `(token, KV
+  head, split)` task; its eight 32-lane subgroups own the eight query heads
+  sharing that KV head. Each 16-key K/V tile is staged once in shared memory
+  and reused by all eight query heads, replacing eight independent cache reads.
+- **Paged block traversal**: the row page map is read once per 64-token page;
+  the kernel iterates 16-key subtiles within the page instead of doing a page
+  lookup and integer division per key.
+- **Subgroup reductions and vector packets**: each lane owns eight contiguous
+  query/output channels, uses 16-byte (`vector<8xbf16>`) loads/stores and
+  `vector<8xf32>` arithmetic, and reduces dot products with
+  `kernel.subgroup.reduce` instead of a 128-thread workgroup reduction per key.
+- **FlashDecoding-style split-K decode**: partial workgroups partition the
+  visible pages across up to 64 splits, writing F32 online-softmax `{acc, max,
+  sum}` states per query head. A merge kernel combines the partials and applies
+  the per-channel sigmoid gate. The split count is derived from the live token
+  count in launch configuration; short epochs use many splits to fill the GPU,
+  while 384-token prefill epochs use one split per KV head.
+
+Local in-tree references were the Qwen3.8-27B tiled GQA attention and split
+decode kernels (`attention_prefill_matrix`, `attention_decode_split`,
+`attention_spans_split`, and their online-softmax merge) and the Qwen3.8
+Flash-Next sparse split-attention merge contract. Published priors shaping the
+design are FlashAttention-2 tiling/online softmax (Dao, 2023), FlashDecoding
+split-KV decode (Hong et al., 2024), PagedAttention paged KV storage (Kwon et
+al., 2023), grouped-query attention head sharing (Ainslie et al., 2023), and
+FlashInfer's GQA/paged decode scheduling (Ye et al., 2025). A tensor-core/F16
+prefill path and numeric-format changes such as FP8 KV are deliberately left
+for later steps.
+
+Kernel-level `loom-benchmark --measure=dispatch_complete` comparison at
+`flash_next.token_count = 384`, `context_capacity = pool_capacity = 8192`
+(case includes setup + attention launches): one-token decode at position 1023
+`536.14 -> 29.14 us` (~18.4x); one-token decode at position 4095 `46.41 us`
+for the new pipeline; 384-token prefill `2053.27 -> 291.54 us` (~7.0x).
+
 ## Validation record
 
 Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
@@ -218,16 +260,17 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - Profiling-style throughput on the 289-token tool prompt was ~114 prompt
   tok/s (~2.5 s prefill) and ~31 decode tok/s; short prompts prefill at
   ~90-105 tok/s and decode at ~35-41 tok/s.
-- Kernel unit suite passes 46 `check.case` checks via
+- Kernel unit suite passes 47 `check.case` checks via
   `python3 test/run_loom_unit.py --device=amdgpu://1`: BF16 linear numerics
   and guards, native FP8 linear numerics and guards,
   rmsnorm/swiglu/GDN-gate fused-vs-sequential bitwise checks, embedding/norm/
-  quantization/GDN-layout guards, attention prepare/read/paged-KV guards, GDN
+  quantization/GDN-layout guards, attention prepare/read/paged-KV guards plus
+  the tiled GQA attention differential across pages and split partitions, GDN
   convolve/recur/gate guards, routed-expert numeric plus gate/up/down spill
   paths and combine, expert-cache route/fill roundtrip and capacity guards,
   routing, output-row selection, token map, and storage padding. The BF16
-  linear, FP8 linear, fusion, and expert numeric tests also pass with
-  `--sanitizer=access`.
+  linear, FP8 linear, fusion, expert numeric, and tiled attention tests also
+  pass with `--sanitizer=access`.
 - Live server regression check passes via
   `python3 test/prefill_boundary.py --url http://127.0.0.1:18080`:
   prompts of 383, 384, 383, 382, 385, 400, and 500 tokens all complete
@@ -251,6 +294,10 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - `test/smoke_chat.py` and `test/prefill_boundary.py` pass on port 18080 after
   the optimization pass (383, 384, 383, 382, 385, 400, and 500 prompt tokens
   plus post-request chat health).
+- The conservative attention pipeline (GQA-coalesced tiled partial + split-K
+  merge) also passes both scripts, with 226 kernels compiled and no warnings or
+  errors; short-context decode measured ~47.5 output tok/s and 384-token prefill
+  measured ~2.86 s (~134 prompt tok/s) on the test server during this pass.
 - Device pool after preparation/requests: peak committed
   `43,312,189,440` bytes of the `47,244,640,256`-byte (44 GiB) limit,
   expert-cache storage `38,661,267,456` bytes, and workspace committed
