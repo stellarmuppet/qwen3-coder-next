@@ -1,0 +1,372 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+//
+// Full GQA attention with 16 query / 2 KV heads, head dim 256, centered
+// q/k RMSNorm, partial 64-channel NeoX RoPE (theta 5,000,000), causal
+// softmax over paged KV rows, and sigmoid query gating.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+config.decl @flash_next.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
+
+config.decl @flash_next.pool_capacity : %value: index where [range(%value, 64, 2147483584), multiple_of(%value, 64)]
+
+config.decl @qwen_coder.rows : %value: index where [range(%value, 1, 1024)]
+
+// Normalize each query head, apply partial RoPE, and publish its sigmoid gate.
+kernel.def @qwen_coder_attn_q_prepare() {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %c16 = index.constant 16 : index
+  %total = index.mul %tokens, %c16 : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %proj = buffer.view %projection[%origin] : buffer -> view<[%capacity]x8192xbf16>
+  %weights = buffer.view %norm_weight[%origin] : buffer -> view<256xf32>
+  %qout = buffer.view %query[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %gout = buffer.view %gate[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %map = buffer.view %mapping[%origin] : buffer -> view<[%capacity]x4xi32>
+  %scratch_bytes = index.constant 1024 : offset
+  %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  %scratch_view = buffer.view %scratch[%origin] : buffer -> view<256xf32>
+  %c256 = index.constant 256 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c512 = index.constant 512 : index
+  %c0f = scalar.constant 0.0 : f32
+  %c256f = scalar.constant 256.0 : f32
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %logstep = scalar.constant -0.4820296396999492 : f32
+  scf.for %task = [%worker to %total step %workers] {
+    %tok0 = index.div %task, %c16 : index
+    %head0 = index.rem %task, %c16 : index
+    %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
+    %head = index.assume %head0 [lt(%head0, 16)] : index
+    %head_proj = index.mul %head, %c512 : index
+    %q_index0 = index.add %head_proj, %lane : index
+    %q_index = index.assume %q_index0 [lt(%q_index0, 8192)] : index
+    %g_index0 = index.add %q_index, %c256 : index
+    %g_index = index.assume %g_index0 [lt(%g_index0, 8192)] : index
+    %q_raw = view.load %proj[%tok, %q_index] : view<[%capacity]x8192xbf16> -> bf16
+    %g_raw = view.load %proj[%tok, %g_index] : view<[%capacity]x8192xbf16> -> bf16
+    %qf = scalar.extf %q_raw : bf16 to f32
+    %gf = scalar.extf %g_raw : bf16 to f32
+    %sq = scalar.mulf %qf, %qf : f32
+    %sum = kernel.workgroup.reduce<addf> %sq : f32
+    %mean = scalar.divf %sum, %c256f : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %inverse = scalar.rsqrtf<afn> %biased : f32
+    %weight = view.load %weights[%lane] : view<256xf32> -> f32
+    %n0 = scalar.mulf %qf, %inverse : f32
+    %normed = scalar.mulf %n0, %weight : f32
+    view.store %normed, %scratch_view[%lane] : f32, view<256xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %pos_word = view.load %map[%tok, 3] : view<[%capacity]x4xi32> -> i32
+    %position = scalar.sitofp %pos_word : i32 to f32
+    %rotates = index.cmp ult, %lane, %c64 : index
+    %rotated = scf.if %rotates -> (f32) {
+      %low_half = index.cmp ult, %lane, %c32 : index
+      %partner0, %pair0 = scf.if %low_half -> (index, index) {
+        %high = index.add %lane, %c32 : index
+        scf.yield %lane, %high : index, index
+      } else {
+        %low = index.sub %lane, %c32 : index
+        scf.yield %low, %low : index, index
+      }
+      %partner = index.assume %partner0 [lt(%partner0, 256)] : index
+      %pair = index.assume %pair0 [lt(%pair0, 32)] : index
+      %partner_value = view.load %scratch_view[%partner] : view<256xf32> -> f32
+      %pair_i32 = index.cast %pair : index to i32
+      %pair_f = scalar.uitofp %pair_i32 : i32 to f32
+      %logfreq = scalar.mulf %pair_f, %logstep : f32
+      %frequency = scalar.expf<afn> %logfreq : f32
+      %angle = scalar.mulf %position, %frequency : f32
+      %sine = scalar.sinf<afn> %angle : f32
+      %cosine = scalar.cosf<afn> %angle : f32
+      %own = scalar.mulf %normed, %cosine : f32
+      %other = scalar.mulf %partner_value, %sine : f32
+      %result = scf.if %low_half -> (f32) {
+        %lowv = scalar.subf %own, %other : f32
+        scf.yield %lowv : f32
+      } else {
+        %highv = scalar.addf %other, %own : f32
+        scf.yield %highv : f32
+      }
+      scf.yield %result : f32
+    } else {
+      scf.yield %normed : f32
+    }
+    %out_base = index.mul %head, %c256 : index
+    %out_idx0 = index.add %out_base, %lane : index
+    %out_idx = index.assume %out_idx0 [lt(%out_idx0, 4096)] : index
+    %q_packed = scalar.fptrunc %rotated : f32 to bf16
+    view.store %q_packed, %qout[%tok, %out_idx] : bf16, view<[%capacity]x4096xbf16>
+    %gsig = scalar.logisticf<afn> %gf : f32
+    %g_packed = scalar.fptrunc %gsig : f32 to bf16
+    view.store %g_packed, %gout[%tok, %out_idx] : bf16, view<[%capacity]x4096xbf16>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}
+
+// Normalize and rotate key heads, then publish BF16 K/V into paged planes.
+kernel.def @qwen_coder_attn_kv_prepare() {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %context = config.get @flash_next.context_capacity : index
+  %pool = config.get @flash_next.pool_capacity : index
+  %row_count = config.get @qwen_coder.rows : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %c2 = index.constant 2 : index
+  %total = index.mul %tokens, %c2 : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %kproj = buffer.view %key_projection[%origin] : buffer -> view<[%capacity]x512xbf16>
+  %vproj = buffer.view %value_projection[%origin] : buffer -> view<[%capacity]x512xbf16>
+  %weights = buffer.view %norm_weight[%origin] : buffer -> view<256xf32>
+  %cache = buffer.view %state[%plane_origin] : buffer -> view<[%pool]x1024xbf16>
+  %row_table = buffer.view %rows[%origin] : buffer -> view<[%row_count]x5xi64>
+  %map = buffer.view %mapping[%origin] : buffer -> view<[%capacity]x4xi32>
+  %scratch_bytes = index.constant 1024 : offset
+  %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  %scratch_view = buffer.view %scratch[%origin] : buffer -> view<256xf32>
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %c512 = index.constant 512 : index
+  %c256f = scalar.constant 256.0 : f32
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %logstep = scalar.constant -0.4820296396999492 : f32
+  %blocks_per_row = index.div %context, %c64 : index
+  %block_count = index.div %pool, %c64 : index
+  scf.for %task = [%worker to %total step %workers] {
+    %tok0 = index.div %task, %c2 : index
+    %head0 = index.rem %task, %c2 : index
+    %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
+    %head = index.assume %head0 [lt(%head0, 2)] : index
+    %head_base = index.mul %head, %c256 : index
+    %k_index0 = index.add %head_base, %lane : index
+    %k_index = index.assume %k_index0 [lt(%k_index0, 512)] : index
+    %k_raw = view.load %kproj[%tok, %k_index] : view<[%capacity]x512xbf16> -> bf16
+    %v_raw = view.load %vproj[%tok, %k_index] : view<[%capacity]x512xbf16> -> bf16
+    %kf = scalar.extf %k_raw : bf16 to f32
+    %sq = scalar.mulf %kf, %kf : f32
+    %sum = kernel.workgroup.reduce<addf> %sq : f32
+    %mean = scalar.divf %sum, %c256f : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %inverse = scalar.rsqrtf<afn> %biased : f32
+    %weight = view.load %weights[%lane] : view<256xf32> -> f32
+    %n0 = scalar.mulf %kf, %inverse : f32
+    %normed = scalar.mulf %n0, %weight : f32
+    view.store %normed, %scratch_view[%lane] : f32, view<256xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %source_word = view.load %map[%tok, 3] : view<[%capacity]x4xi32> -> i32
+    %position = scalar.sitofp %source_word : i32 to f32
+    %rotates = index.cmp ult, %lane, %c64 : index
+    %rotated = scf.if %rotates -> (f32) {
+      %low_half = index.cmp ult, %lane, %c32 : index
+      %partner0, %pair0 = scf.if %low_half -> (index, index) {
+        %high = index.add %lane, %c32 : index
+        scf.yield %lane, %high : index, index
+      } else {
+        %low = index.sub %lane, %c32 : index
+        scf.yield %low, %low : index, index
+      }
+      %partner = index.assume %partner0 [lt(%partner0, 256)] : index
+      %pair = index.assume %pair0 [lt(%pair0, 32)] : index
+      %partner_value = view.load %scratch_view[%partner] : view<256xf32> -> f32
+      %pair_i32 = index.cast %pair : index to i32
+      %pair_f = scalar.uitofp %pair_i32 : i32 to f32
+      %logfreq = scalar.mulf %pair_f, %logstep : f32
+      %frequency = scalar.expf<afn> %logfreq : f32
+      %angle = scalar.mulf %position, %frequency : f32
+      %sine = scalar.sinf<afn> %angle : f32
+      %cosine = scalar.cosf<afn> %angle : f32
+      %own = scalar.mulf %normed, %cosine : f32
+      %other = scalar.mulf %partner_value, %sine : f32
+      %result = scf.if %low_half -> (f32) {
+        %lowv = scalar.subf %own, %other : f32
+        scf.yield %lowv : f32
+      } else {
+        %highv = scalar.addf %other, %own : f32
+        scf.yield %highv : f32
+      }
+      scf.yield %result : f32
+    } else {
+      scf.yield %normed : f32
+    }
+    %pos_word = view.load %map[%tok, 0] : view<[%capacity]x4xi32> -> i32
+    %pos_value = index.cast %pos_word : i32 to index
+    %pos = index.assume %pos_value [range(%pos_value, 0, 262143), lt(%pos_value, %context)] : index
+    %row_word = view.load %map[%tok, 1] : view<[%capacity]x4xi32> -> i32
+    %row_value = index.cast %row_word : i32 to index
+    %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %row_count)] : index
+    %map_origin_word = view.load %row_table[%row, 4] : view<[%row_count]x5xi64> -> i64
+    %map_origin_safe = scalar.assume %map_origin_word [range(%map_origin_word, 0, 9223372036854775807)] : i64
+    %map_origin = index.cast %map_origin_safe : i64 to offset
+    %map_row = buffer.view %rows[%map_origin] : buffer -> view<[%blocks_per_row]xi32>
+    %logical_block0 = index.div %pos, %c64 : index
+    %logical_block = index.assume %logical_block0 [ge(%logical_block0, 0), lt(%logical_block0, %blocks_per_row)] : index
+    %within = index.rem %pos, %c64 : index
+    %page_word = view.load %map_row[%logical_block] : view<[%blocks_per_row]xi32> -> i32
+    %page_value = index.cast %page_word : i32 to index
+    %page = index.assume %page_value [ge(%page_value, 0), lt(%page_value, %block_count)] : index
+    %phys0 = index.madd %page, %c64, %within : index
+    %phys = index.assume %phys0 [ge(%phys0, 0), lt(%phys0, %pool)] : index
+    %k_packed = scalar.fptrunc %rotated : f32 to bf16
+    view.store %k_packed, %cache[%phys, %k_index] : bf16, view<[%pool]x1024xbf16>
+    %v_index0 = index.add %k_index, %c512 : index
+    %v_index = index.assume %v_index0 [lt(%v_index0, 1024)] : index
+    view.store %v_raw, %cache[%phys, %v_index] : bf16, view<[%pool]x1024xbf16>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}
+
+// Causal GQA attention over one paged plane: each 128-thread workgroup owns
+// one query (token, head) task and streams the paged key/value history.
+kernel.def @qwen_coder_attention() {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %c128 = index.constant 128 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
+} launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %context = config.get @flash_next.context_capacity : index
+  %pool = config.get @flash_next.pool_capacity : index
+  %row_count = config.get @qwen_coder.rows : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %c16 = index.constant 16 : index
+  %total = index.mul %tokens, %c16 : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %qview = buffer.view %query[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %gview = buffer.view %gate[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %oview = buffer.view %output[%origin] : buffer -> view<[%capacity]x4096xbf16>
+  %cache = buffer.view %state[%plane_origin] : buffer -> view<[%pool]x1024xbf16>
+  %row_table = buffer.view %rows[%origin] : buffer -> view<[%row_count]x5xi64>
+  %map = buffer.view %mapping[%origin] : buffer -> view<[%capacity]x4xi32>
+  %c64 = index.constant 64 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %c512 = index.constant 512 : index
+  %blocks_per_row = index.div %context, %c64 : index
+  %block_count = index.div %pool, %c64 : index
+  %c0f = scalar.constant 0.0 : f32
+  %c8 = index.constant 8 : index
+  %c0i = index.constant 0 : index
+  %c1i = index.constant 1 : index
+  %scale = scalar.constant 0.0625 : f32
+  %neginf = scalar.constant -inf : f32
+  scf.for %task = [%worker to %total step %workers] {
+    %tok0 = index.div %task, %c16 : index
+    %head0 = index.rem %task, %c16 : index
+    %tok = index.assume %tok0 [lt(%tok0, %capacity)] : index
+    %head = index.assume %head0 [lt(%head0, 16)] : index
+    %d0 = index.add %lane, %c128 : index
+    %head_base = index.mul %head, %c256 : index
+    %idx0 = index.add %head_base, %lane : index
+    %idx1 = index.add %head_base, %d0 : index
+    %q_idx0 = index.assume %idx0 [lt(%idx0, 4096)] : index
+    %q_idx1 = index.assume %idx1 [lt(%idx1, 4096)] : index
+    %q0b = view.load %qview[%tok, %q_idx0] : view<[%capacity]x4096xbf16> -> bf16
+    %q1b = view.load %qview[%tok, %q_idx1] : view<[%capacity]x4096xbf16> -> bf16
+    %q0 = scalar.extf %q0b : bf16 to f32
+    %q1 = scalar.extf %q1b : bf16 to f32
+    %pos_word = view.load %map[%tok, 0] : view<[%capacity]x4xi32> -> i32
+    %pos_val = index.cast %pos_word : i32 to index
+    %pos = index.assume %pos_val [range(%pos_val, 0, 262143), ge(%pos_val, 0), lt(%pos_val, %context)] : index
+    %row_word = view.load %map[%tok, 1] : view<[%capacity]x4xi32> -> i32
+    %row_val = index.cast %row_word : i32 to index
+    %row = index.assume %row_val [range(%row_val, 0, 1023), lt(%row_val, %row_count)] : index
+    %map_origin_word = view.load %row_table[%row, 4] : view<[%row_count]x5xi64> -> i64
+    %map_origin_safe = scalar.assume %map_origin_word [range(%map_origin_word, 0, 9223372036854775807)] : i64
+    %map_origin = index.cast %map_origin_safe : i64 to offset
+    %map_row = buffer.view %rows[%map_origin] : buffer -> view<[%blocks_per_row]xi32>
+    %kv_head = index.div %head, %c8 : index
+    %kv_base = index.mul %kv_head, %c256 : index
+    %k_idx0 = index.add %kv_base, %lane : index
+    %k_idx1 = index.add %kv_base, %d0 : index
+    %k0_idx = index.assume %k_idx0 [lt(%k_idx0, 512)] : index
+    %k1_idx = index.assume %k_idx1 [lt(%k_idx1, 512)] : index
+    %v0_idx0 = index.add %k_idx0, %c512 : index
+    %v1_idx0 = index.add %k_idx1, %c512 : index
+    %v0_idx = index.assume %v0_idx0 [lt(%v0_idx0, 1024)] : index
+    %v1_idx = index.assume %v1_idx0 [lt(%v1_idx0, 1024)] : index
+    %count = index.add %pos, %c1i : index
+    %final_max, %final_sum, %final_acc0, %final_acc1 = scf.for %key_pos = [%c0i to %count step %c1i](%maxv = %neginf : f32, %sumv = %c0f : f32, %acc0 = %c0f : f32, %acc1 = %c0f : f32) -> (f32, f32, f32, f32) {
+      %kp = index.assume %key_pos [ge(%key_pos, 0), lt(%key_pos, %context)] : index
+      %lb0 = index.div %kp, %c64 : index
+      %lb = index.assume %lb0 [ge(%lb0, 0), lt(%lb0, %blocks_per_row)] : index
+      %off = index.rem %kp, %c64 : index
+      %page_word = view.load %map_row[%lb] : view<[%blocks_per_row]xi32> -> i32
+      %page_val = index.cast %page_word : i32 to index
+      %page = index.assume %page_val [ge(%page_val, 0), lt(%page_val, %block_count)] : index
+      %phys = index.madd %page, %c64, %off : index
+      %k0b = view.load %cache[%phys, %k0_idx] : view<[%pool]x1024xbf16> -> bf16
+      %k1b = view.load %cache[%phys, %k1_idx] : view<[%pool]x1024xbf16> -> bf16
+      %k0 = scalar.extf %k0b : bf16 to f32
+      %k1 = scalar.extf %k1b : bf16 to f32
+      %p0 = scalar.mulf %q0, %k0 : f32
+      %p1 = scalar.mulf %q1, %k1 : f32
+      %partial = scalar.addf %p0, %p1 : f32
+      %dot = kernel.workgroup.reduce<addf> %partial : f32
+      %score = scalar.mulf %dot, %scale : f32
+      %greater = scalar.cmpf ogt, %score, %maxv : f32
+      %newmax = scf.select %greater, %score, %maxv : f32
+      %old_diff = scalar.subf %maxv, %newmax : f32
+      %corr = scalar.expf<afn> %old_diff : f32
+      %new_diff = scalar.subf %score, %newmax : f32
+      %weight = scalar.expf<afn> %new_diff : f32
+      %v0b = view.load %cache[%phys, %v0_idx] : view<[%pool]x1024xbf16> -> bf16
+      %v1b = view.load %cache[%phys, %v1_idx] : view<[%pool]x1024xbf16> -> bf16
+      %v0 = scalar.extf %v0b : bf16 to f32
+      %v1 = scalar.extf %v1b : bf16 to f32
+      %a0s = scalar.mulf %acc0, %corr : f32
+      %a0n = scalar.fmaf %weight, %v0, %a0s : f32
+      %a1s = scalar.mulf %acc1, %corr : f32
+      %a1n = scalar.fmaf %weight, %v1, %a1s : f32
+      %s0 = scalar.mulf %sumv, %corr : f32
+      %s1 = scalar.addf %s0, %weight : f32
+      scf.yield %newmax, %s1, %a0n, %a1n : f32, f32, f32, f32
+    }
+    %out0 = scalar.divf %final_acc0, %final_sum : f32
+    %out1 = scalar.divf %final_acc1, %final_sum : f32
+    %g0b = view.load %gview[%tok, %q_idx0] : view<[%capacity]x4096xbf16> -> bf16
+    %g1b = view.load %gview[%tok, %q_idx1] : view<[%capacity]x4096xbf16> -> bf16
+    %g0 = scalar.extf %g0b : bf16 to f32
+    %g1 = scalar.extf %g1b : bf16 to f32
+    %mul0 = scalar.mulf %out0, %g0 : f32
+    %mul1 = scalar.mulf %out1, %g1 : f32
+    %pack0 = scalar.fptrunc %mul0 : f32 to bf16
+    %pack1 = scalar.fptrunc %mul1 : f32 to bf16
+    view.store %pack0, %oview[%tok, %q_idx0] : bf16, view<[%capacity]x4096xbf16>
+    view.store %pack1, %oview[%tok, %q_idx1] : bf16, view<[%capacity]x4096xbf16>
+  }
+  kernel.return
+}

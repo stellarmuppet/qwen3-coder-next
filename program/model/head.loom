@@ -1,0 +1,131 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+//
+// Output-row selection, BF16 vocabulary projection, and sampling.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+config.decl @flash_next.span_capacity : %value: index where [range(%value, 1, 2147483647)]
+
+config.decl @qwen38.packet_capacity : %value: index where [range(%value, 2, 2147483646), multiple_of(%value, 2)]
+
+template.decl @sampling.categorical_excluding(%bf16_storage: i1, %columns: index, %logits: buffer, %logits_origin: offset, %excluded_id: i32, %temperature: f32, %top_p: f32, %top_k: i32, %seed: i64, %position: i64) -> (i32)
+
+// Select the requested final output rows and gather their normalized hidden
+// vectors into contiguous rows.
+kernel.def @qwen_coder_select_rows() {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %input: buffer, %selected: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %span_cap = config.get @flash_next.span_capacity : index
+  %packet_cap = config.get @qwen38.packet_capacity : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %output_word = view.load %header[2] : view<3xi32> -> i32
+  %output_value0 = index.cast %output_word : i32 to index
+  %outputs = index.assume %output_value0 [range(%output_value0, 0, %span_cap)] : index
+  %c24 = index.constant 24 : index
+  %selection_origin0 = index.mul %packet_cap, %c24 : index
+  %c12 = index.constant 12 : index
+  %selection_origin_i = index.add %selection_origin0, %c12 : index
+  %selection_origin = index.cast %selection_origin_i : index to offset
+  %selections = buffer.view %epoch[%selection_origin] : buffer -> view<[%packet_cap]xi32>
+  %inp = buffer.view %input[%origin] : buffer -> view<[%capacity]x2048xbf16>
+  %out = buffer.view %selected[%origin] : buffer -> view<[%span_cap]x2048xbf16>
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %c8 = index.constant 8 : index
+  %chan0 = index.mul %thread, %c8 : index
+  %chan = index.assume %chan0 [range(%chan0, 0, 2040)] : index
+  %c1i = index.constant 1 : index
+  %last_span = index.sub %span_cap, %c1i : index
+  %last_tok = index.sub %capacity, %c1i : index
+  %last_packet = index.sub %packet_cap, %c1i : index
+  scf.for %row = [%worker to %outputs step %workers] {
+    %r = index.assume %row [range(%row, 0, %last_span)] : index
+    %sel_idx = index.assume %r [range(%r, 0, %last_packet)] : index
+    %tok_word = view.load %selections[%sel_idx] : view<[%packet_cap]xi32> -> i32
+    %tok_value = index.cast %tok_word : i32 to index
+    %tok = index.assume %tok_value [range(%tok_value, 0, %last_tok)] : index
+    %vals = vector.load %inp[%tok, %chan] : view<[%capacity]x2048xbf16> -> vector<8xbf16>
+    vector.store %vals, %out[%r, %chan] : vector<8xbf16>, view<[%span_cap]x2048xbf16>
+  }
+  kernel.return
+}
+
+// One 256-thread workgroup owns each selected vocabulary row.
+kernel.def @qwen_coder_sample() requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %logits: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %span_cap = config.get @flash_next.span_capacity : index
+  %packet_cap = config.get @qwen38.packet_capacity : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %output_word = view.load %header[2] : view<3xi32> -> i32
+  %output_value0 = index.cast %output_word : i32 to index
+  %outputs = index.assume %output_value0 [range(%output_value0, 0, %span_cap)] : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %c1 = index.constant 1 : index
+  %c3 = index.constant 3 : index
+  %last_span = index.sub %span_cap, %c1 : index
+  %last_packet = index.sub %packet_cap, %c1 : index
+  %c100 = index.constant 100 : index
+  %c76 = index.constant 76 : index
+  %identity_origin0 = index.mul %packet_cap, %c100 : index
+  %c32 = index.constant 32 : index
+  %identity_origin_i = index.add %identity_origin0, %c32 : index
+  %identity_origin = index.cast %identity_origin_i : index to offset
+  %policy_origin0 = index.mul %packet_cap, %c76 : index
+  %policy_origin_i = index.add %policy_origin0, %c32 : index
+  %policy_origin_base = index.cast %policy_origin_i : index to offset
+  %identities = buffer.view %epoch[%identity_origin] : buffer -> view<[%packet_cap]x2xi32>
+  %c16 = index.constant 16 : offset
+  %c24s = index.constant 24 : offset
+  %c151936 = index.constant 151936 : index
+  %c303872 = index.constant 303872 : offset
+  %c2 = scalar.constant 2 : i32
+  %c0_i32 = scalar.constant 0 : i32
+  %origin_i = index.constant 0 : index
+  %none_i32 = scalar.constant -1 : i32
+  %tool_i32 = scalar.constant 151657 : i32
+  %out_view = buffer.view %output[%origin] : buffer -> view<[%span_cap]xi32>
+  %bf16_storage = scalar.constant true : i1
+  scf.for %row = [%worker to %outputs step %workers] {
+    %r = index.assume %row [range(%row, 0, %last_span)] : index
+    %owner_word = view.load %identities[%r, 0] : view<[%packet_cap]x2xi32> -> i32
+    %position_word = view.load %identities[%r, 1] : view<[%packet_cap]x2xi32> -> i32
+    %owner0 = index.cast %owner_word : i32 to index
+    %owner = index.assume %owner0 [range(%owner0, 0, %last_packet)] : index
+    %position = scalar.extui %position_word : i32 to i64
+    %pol_rel = index.scale %owner, %c24s : index, offset -> offset
+    %policy_origin = index.add %policy_origin_base, %pol_rel : offset
+    %floats = buffer.view %epoch[%policy_origin] : buffer -> view<6xf32>
+    %words = buffer.view %epoch[%policy_origin] : buffer -> view<6xi32>
+    %temperature = view.load %floats[0] : view<6xf32> -> f32
+    %top_p = view.load %floats[1] : view<6xf32> -> f32
+    %top_k = view.load %words[2] : view<6xi32> -> i32
+    %flags = view.load %words[3] : view<6xi32> -> i32
+    %seed_origin = index.add %policy_origin, %c16 : offset
+    %seeds = buffer.view %epoch[%seed_origin] : buffer -> view<1xi64>
+    %seed = view.load %seeds[0] : view<1xi64> -> i64
+    %tool_bits = scalar.andi %flags, %c2 : i32
+    %disabled = scalar.cmpi ne, %tool_bits, %c0_i32 : i32
+    %excluded = scf.select %disabled, %tool_i32, %none_i32 : i32
+    %logit_origin = index.scale %r, %c303872 : index, offset -> offset
+    %selected = template.apply<@sampling.categorical_excluding>(%bf16_storage, %c151936, %logits, %logit_origin, %excluded, %temperature, %top_p, %top_k, %seed, %position) : (i1, index, buffer, offset, i32, f32, f32, i32, i64, i64) -> (i32)
+    %thread = kernel.workitem.id<x> : index
+    %is_leader = index.cmp eq, %thread, %origin_i : index
+    scf.if %is_leader {
+      view.store %selected, %out_view[%r] : i32, view<[%span_cap]xi32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}

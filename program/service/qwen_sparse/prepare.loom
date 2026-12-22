@@ -1,0 +1,304 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+//
+// Cold preparation and text-v2 storage layout for Qwen3-Coder-Next-FP8.
+
+config.decl @qwen_coder.experts.host_layers : %value: index where [range(%value, 0, 48)]
+
+config.decl @qwen_coder.experts.retained : %value: index where [range(%value, 0, 512)]
+
+config.decl @qwen_coder.rows : %value: index where [range(%value, 1, 1024)]
+
+func.decl pure @qwen38.padded_tokens(%tokens: i64) -> (i64)
+
+func.decl @qwen38.allocation(%records: buffer, %slot: index, %bytes: i64, %initial_zero_bytes: i64)
+
+func.decl @qwen38.row_view(%records: buffer, %row_count: index, %row: index, %slot: index, %offset: i64, %length: i64)
+
+func.decl @qwen38_packet_bytes(%capacity: index) -> (offset)
+
+func.decl @qwen38_feedback_bank_bytes(%capacity: index) -> (offset)
+
+func.decl @qwen38.control_create(%packet_capacity: i64, %feedback_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1, %enabled: i1, %dflash: i1, %provider_bytes: offset) -> (buffer)
+
+func.decl @qwen38.control_resize(%state: buffer, %rows: i64) -> (buffer, i64, i64, i64, i64, i64, i1, i1, i1)
+
+func.decl @qwen38.control_context(%state: buffer) -> (i64, offset)
+
+func.decl pure @qwen_coder_cache_extent(%host: index, %retained: index) -> (index, offset, offset, offset, offset)
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
+
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+func.decl import("prepare") @host_parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+// Build all storage records for the resident arena, paged KV cache, metadata,
+// row tables, and expert cache. Allocation 0 holds persistent hidden rows then
+// expert-cache directories and banks; allocation 1 holds paged KV planes then
+// per-row private state slots.
+func.def public @qwen38.storage(%packet_capacity_arg: i64, %feedback_capacity: i64, %context: i64, %pool: i64, %rows_arg: i64, %pins: i64, %packed: i1, %enabled: i1, %dflash: i1) -> (buffer, buffer, buffer, buffer, buffer) {
+  %origin = index.constant 0 : index
+  %o0 = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
+  %c7 = index.constant 7 : index
+  %c8 = index.constant 8 : index
+  %c10 = index.constant 10 : index
+  %c11 = index.constant 11 : index
+  %c12 = index.constant 12 : index
+  %c36 = index.constant 36 : index
+  %c64 = index.constant 64 : index
+  %c2048 = index.constant 2048 : index
+  %c256 = index.constant 256 : index
+  %c4352 = index.constant 4352 : index
+  %c4096o = index.constant 4096 : offset
+  %c2048o = index.constant 2048 : offset
+  %c24576o = index.constant 24576 : offset
+  %c2146304o = index.constant 2146304 : offset
+  %c131072o = index.constant 131072 : offset
+  %c256o = index.constant 256 : offset
+  %c64o = index.constant 64 : offset
+  %c40o = index.constant 40 : offset
+  %c4o = index.constant 4 : offset
+  %c8o = index.constant 8 : offset
+  %c24o = index.constant 24 : offset
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %c2_i64 = scalar.constant 2 : i64
+  %c4_i64 = scalar.constant 4 : i64
+  %c8_i64 = scalar.constant 8 : i64
+  %c12_i64 = scalar.constant 12 : i64
+  %c40_i64 = scalar.constant 40 : i64
+  %c64_i64 = scalar.constant 64 : i64
+  %c256_i64 = scalar.constant 256 : i64
+  %c4096_i64 = scalar.constant 4096 : i64
+  %c24576_i64 = scalar.constant 24576 : i64
+  %c64_i32 = scalar.constant 64 : i32
+  %c0_i32 = scalar.constant 0 : i32
+  %rows = scalar.assume %rows_arg [range(%rows_arg, 1, 2147483647)] : i64
+  %packet_capacity = scalar.assume %packet_capacity_arg [range(%packet_capacity_arg, 2, 2147483646)] : i64
+  %row_count = index.cast %rows : i64 to index
+  %packet_index = index.cast %packet_capacity : i64 to index
+  %context_index = index.cast %context : i64 to index
+  %pool_index = index.cast %pool : i64 to index
+  // Allocation 0: activation stream + expert cache.
+  %activation_bytes = index.scale %packet_index, %c4096o : index, offset -> offset
+  %host_layers = config.get @qwen_coder.experts.host_layers : index
+  %retained = config.get @qwen_coder.experts.retained : index
+  %cache_layers, %cache_stride, %directories, %bank_bytes, %cache_total = func.call pure @qwen_coder_cache_extent(%host_layers, %retained) : (index, index) -> (index, offset, offset, offset, offset)
+  %residual_bytes = index.add %activation_bytes, %cache_total : offset
+  %residual_clear = index.add %activation_bytes, %directories : offset
+  // Allocation 1: paged KV planes + private row slots.
+  %gdn_bytes = index.scale %c36, %c2146304o : index, offset -> offset
+  %attention_offset = index.add %c256o, %gdn_bytes : offset
+  %tokens_offset = index.add %c256o, %gdn_bytes : offset
+  %progress_offset = index.add %attention_offset, %c2048o : offset
+  %row_stride_final = index.add %progress_offset, %c256o : offset
+  %pinned = scalar.cmpi ne, %pins, %c0_i64 : i64
+  %owners = scalar.addi %rows, %pins : i64
+  %with_writers = scalar.addi %owners, %rows : i64
+  %state_slots_i64 = scf.select %pinned, %with_writers, %rows : i64
+  %state_slots = index.cast %state_slots_i64 : i64 to index
+  %pool_bytes = index.scale %pool_index, %c24576o : index, offset -> offset
+  %row_bytes = index.scale %state_slots, %row_stride_final : index, offset -> offset
+  %arena_bytes = index.add %pool_bytes, %row_bytes : offset
+  // Metadata and output roots.
+  %packet_extent = func.call @qwen38_packet_bytes(%packet_index) : (index) -> (offset)
+  %metadata_bytes = index.cast %packet_extent : offset to i64
+  %origin_bytes = index.scale %row_count, %c40o : index, offset -> offset
+  %blocks_per_row = index.div %context_index, %c64 : index
+  %map_bytes_real = index.scale %blocks_per_row, %c4o : index, offset -> offset
+  %map_total_row = index.scale %row_count, %map_bytes_real : index, offset -> offset
+  %table_bytes = index.add %origin_bytes, %map_total_row : offset
+  %token_bytes_i = index.scale %packet_index, %c8o : index, offset -> offset
+  %output_bytes_i = index.scale %packet_index, %c4o : index, offset -> offset
+  %token_bytes = index.cast %token_bytes_i : offset to i64
+  %output_bytes = index.cast %output_bytes_i : offset to i64
+  %origin_i64 = index.cast %origin_bytes : offset to i64
+  %table_bytes_i64 = index.cast %table_bytes : offset to i64
+  %allocation_bytes = index.constant 264 : offset
+  %allocations = buffer.alloca<private> align(8) %allocation_bytes : buffer
+  scf.for %slot = [%c0 to %c11 step %c1] {
+    func.call @qwen38.allocation(%allocations, %slot, %c0_i64, %c0_i64) : (buffer, index, i64, i64)
+  }
+  %residual_bytes_i = index.cast %residual_bytes : offset to i64
+  %residual_clear_i = index.cast %residual_clear : offset to i64
+  func.call @qwen38.allocation(%allocations, %c0, %residual_bytes_i, %residual_clear_i) : (buffer, index, i64, i64)
+  %arena_bytes_i = index.cast %arena_bytes : offset to i64
+  func.call @qwen38.allocation(%allocations, %c1, %arena_bytes_i, %c0_i64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %c2, %metadata_bytes, %c0_i64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %c3, %table_bytes_i64, %c0_i64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %c4, %token_bytes, %c0_i64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %c5, %output_bytes, %c0_i64) : (buffer, index, i64, i64)
+  // Row-private views: control, attention (empty when pooled), tokens, progress.
+  %view_stride = index.constant 64 : offset
+  %view_bytes = index.scale %row_count, %view_stride : index, offset -> offset
+  %views = buffer.alloca<private> align(8) %view_bytes : buffer
+  %draft_origins = buffer.alloca<private> align(8) %origin_bytes : buffer
+  buffer.fill %c0_i32, %draft_origins[%o0], %origin_bytes : i32
+  %target_origins = buffer.alloca<private> align(8) %origin_bytes : buffer
+  %target = buffer.view %target_origins[%o0] : buffer -> view<[%row_count]x5xi64>
+  %pool_bytes_i = index.cast %pool_bytes : offset to i64
+  %gdn_off_i = index.cast %c256o : offset to i64
+  %row_stride_i = index.cast %row_stride_final : offset to i64
+  %map_base_i = index.cast %origin_bytes : offset to i64
+  %map_row_step_i = index.cast %map_bytes_real : offset to i64
+  scf.for %i = [%c0 to %row_count step %c1] {
+    %row_i64 = index.cast %i : index to i64
+    %relative = scalar.muli %row_i64, %row_stride_i : i64
+    %base = scalar.addi %pool_bytes_i, %relative : i64
+    %gdn_base = scalar.addi %base, %gdn_off_i : i64
+    %base_safe = scalar.assume %base [range(%base, 0, 9223372036854775807)] : i64
+    %base_off = index.cast %base_safe : i64 to offset
+    %tokens_abs = index.add %base_off, %tokens_offset : offset
+    %progress_abs = index.add %base_off, %progress_offset : offset
+    %tokens_abs_i = index.cast %tokens_abs : offset to i64
+    %progress_abs_i = index.cast %progress_abs : offset to i64
+    %c2048_len = scalar.constant 2048 : i64
+    %c32_len = scalar.constant 32 : i64
+    func.call @qwen38.row_view(%views, %row_count, %i, %c0, %base, %c12_i64) : (buffer, index, index, index, i64, i64)
+    func.call @qwen38.row_view(%views, %row_count, %i, %c1, %gdn_base, %c0_i64) : (buffer, index, index, index, i64, i64)
+    func.call @qwen38.row_view(%views, %row_count, %i, %c2, %tokens_abs_i, %c2048_len) : (buffer, index, index, index, i64, i64)
+    func.call @qwen38.row_view(%views, %row_count, %i, %c3, %progress_abs_i, %c32_len) : (buffer, index, index, index, i64, i64)
+    %map_off = scalar.muli %row_i64, %map_row_step_i : i64
+    %map_base = scalar.addi %map_base_i, %map_off : i64
+    view.store %gdn_base, %target[%i, 0] : i64, view<[%row_count]x5xi64>
+    view.store %gdn_base, %target[%i, 1] : i64, view<[%row_count]x5xi64>
+    view.store %c0_i64, %target[%i, 2] : i64, view<[%row_count]x5xi64>
+    view.store %c0_i64, %target[%i, 3] : i64, view<[%row_count]x5xi64>
+    view.store %map_base, %target[%i, 4] : i64, view<[%row_count]x5xi64>
+  }
+  // Geometry: 8 header words + one 40-byte cache region record.
+  %geometry_bytes = index.constant 104 : offset
+  %geometry = buffer.alloca<private> align(8) %geometry_bytes : buffer
+  %gh = buffer.view %geometry[%o0] : buffer -> view<8xi64>
+  %region = buffer.view %geometry[%c64o] : buffer -> view<5xi64>
+  %feedback_index = index.cast %feedback_capacity : i64 to index
+  %feedback_bytes = func.call @qwen38_feedback_bank_bytes(%feedback_index) : (index) -> (offset)
+  %feedback_i64 = index.cast %feedback_bytes : offset to i64
+  %slot_origin = index.add %pool_bytes, %c256o : offset
+  %slot_origin_i64 = index.cast %slot_origin : offset to i64
+  %slot_len_i64 = index.cast %gdn_bytes : offset to i64
+  %slot_count_i64 = index.cast %state_slots : index to i64
+  %plane_stride = index.scale %pool_index, %c2048o : index, offset -> offset
+  %plane_stride_i64 = index.cast %plane_stride : offset to i64
+  %page_bytes_i64 = index.cast %c131072o : offset to i64
+  %c12_i64b = scalar.constant 12 : i64
+  %c1_i64b = scalar.constant 1 : i64
+  view.store %c64_i64, %gh[0] : i64, view<8xi64>
+  view.store %origin_i64, %gh[1] : i64, view<8xi64>
+  view.store %c0_i64, %gh[2] : i64, view<8xi64>
+  view.store %feedback_i64, %gh[3] : i64, view<8xi64>
+  view.store %slot_origin_i64, %gh[4] : i64, view<8xi64>
+  view.store %row_stride_i, %gh[5] : i64, view<8xi64>
+  view.store %slot_len_i64, %gh[6] : i64, view<8xi64>
+  view.store %slot_count_i64, %gh[7] : i64, view<8xi64>
+  view.store %c1_i64b, %region[0] : i64, view<5xi64>
+  view.store %c0_i64, %region[1] : i64, view<5xi64>
+  view.store %c12_i64b, %region[2] : i64, view<5xi64>
+  view.store %plane_stride_i64, %region[3] : i64, view<5xi64>
+  view.store %page_bytes_i64, %region[4] : i64, view<5xi64>
+  func.return %allocations, %views, %target_origins, %draft_origins, %geometry : buffer, buffer, buffer, buffer, buffer
+}
+
+template.decl @qwen38.epoch.stages(%state: buffer, %mixed: i1, %token_count: i32, %span_count: i32) -> (i32, i32, i32, i32, i32)
+
+template.def<@qwen38.epoch.stages> @qwen_coder_epoch_stages(%state: buffer, %mixed: i1, %token_count: i32, %span_count: i32) -> (i32, i32, i32, i32, i32) {
+  %packet_capacity, %provider_origin = func.call @qwen38.control_context(%state) : (buffer) -> (i64, offset)
+  %provider = buffer.view %state[%provider_origin] : buffer -> view<1xi32>
+  %target = view.load %provider[0] : view<1xi32> -> i32
+  %c0 = scalar.constant 0 : i32
+  template.return %target, %c0, %c0, %c0, %c0 : i32, i32, i32, i32, i32
+}
+
+func.def public @text_resize_state_v2(%state: buffer, %rows: i64) -> (buffer, buffer, buffer, buffer, buffer, buffer) {
+  %grown, %packet_capacity, %feedback_capacity, %context, %pool, %pins, %packed, %enabled, %dflash = func.call @qwen38.control_resize(%state, %rows) : (buffer, i64) -> (buffer, i64, i64, i64, i64, i64, i1, i1, i1)
+  %allocations, %views, %target, %draft, %geometry = func.call @qwen38.storage(%packet_capacity, %feedback_capacity, %context, %pool, %rows, %pins, %packed, %enabled, %dflash) : (i64, i64, i64, i64, i64, i64, i1, i1, i1) -> (buffer, buffer, buffer, buffer, buffer)
+  func.return %grown, %allocations, %views, %target, %draft, %geometry : buffer, buffer, buffer, buffer, buffer, buffer
+}
+
+func.def public @text_prepare_v2(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %span_budget: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+  %c0 = index.constant 0 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %c64 = scalar.constant 64 : i64
+  %c32768 = scalar.constant 32768 : i64
+  %packet_capacity = func.call pure @qwen38.padded_tokens(%prefill) : (i64) -> (i64)
+  %draft_ok = scalar.cmpi eq, %draft_depth, %c0_i32 : i32
+  %span_ok = scalar.cmpi ugt, %span_budget, %c0_i64 : i64
+  %pool_ok = scalar.cmpi ugt, %pool, %c0_i64 : i64
+  %pool_tail = scalar.remui %pool, %c64 : i64
+  %pool_aligned = scalar.cmpi eq, %pool_tail, %c0_i64 : i64
+  %context_tail = scalar.remui %context, %c64 : i64
+  %context_aligned = scalar.cmpi eq, %context_tail, %c0_i64 : i64
+  %small_enough = scalar.cmpi ule, %prefill, %c32768 : i64
+  %positive = scalar.cmpi ugt, %prefill, %c0_i64 : i64
+  %a = scalar.andi %draft_ok, %span_ok : i1
+  %b = scalar.andi %pool_ok, %pool_aligned : i1
+  %c = scalar.andi %context_aligned, %small_enough : i1
+  %d = scalar.andi %a, %b : i1
+  %e = scalar.andi %d, %c : i1
+  %valid = scalar.andi %e, %positive : i1
+  %condition = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("Qwen3-Coder-Next requires pooled packed epochs, draft depth zero, context and pool multiples of 64, and 1..32768 prefill tokens.") : buffer
+  func.call @require(%condition, %diagnostic) : (i32, buffer)
+  %model_scope = buffer.constant utf8("model") : buffer
+  %model_source = func.call @source_scope(%model_scope) : (buffer) -> (i32)
+  %host_layers = config.get @qwen_coder.experts.host_layers : index
+  %offloaded = index.cmp ne, %host_layers, %c0 : index
+  %resident_root = buffer.constant utf8("qwen_coder_target_resident") : buffer
+  %placed_root = buffer.constant utf8("qwen_coder_target_placed") : buffer
+  %root = scf.select %offloaded, %placed_root, %resident_root : buffer
+  %stage = func.call @stage(%root, %prefill) : (buffer, i64) -> (i32)
+  %key_tokens = buffer.constant utf8("flash_next.token_count") : buffer
+  %key_spans = buffer.constant utf8("flash_next.span_capacity") : buffer
+  %key_context = buffer.constant utf8("flash_next.context_capacity") : buffer
+  %key_pool = buffer.constant utf8("flash_next.pool_capacity") : buffer
+  %key_packet = buffer.constant utf8("qwen38.packet_capacity") : buffer
+  %key_mixed = buffer.constant utf8("runner.qwen38.mixed_inputs") : buffer
+  %key_verify = buffer.constant utf8("flash_next.verification_width") : buffer
+  %key_dot = buffer.constant utf8("flash_next.dot_packet") : buffer
+  %key_rows = buffer.constant utf8("qwen_coder.rows") : buffer
+  func.call @config_i64(%stage, %key_tokens, %prefill) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_spans, %span_budget) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_context, %context) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_pool, %pool) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_packet, %packet_capacity) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_mixed, %c0_i64) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_verify, %c0_i64) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_dot, %c0_i64) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %key_rows, %rows) : (i32, buffer, i64)
+  %policy = buffer.constant utf8("weights.loom") : buffer
+  scf.if %offloaded {
+    func.call @parameter(%stage, %c0_i32, %c0_i32, %model_source, %policy) : (i32, i32, i32, i32, buffer)
+    func.call @host_parameter(%stage, %c1_i32, %c0_i32, %model_source, %policy) : (i32, i32, i32, i32, buffer)
+  } else {
+    func.call @parameter(%stage, %c0_i32, %c0_i32, %model_source, %policy) : (i32, i32, i32, i32, buffer)
+  }
+  %feedback_capacity = scalar.maxui %span_budget, %c1_i64 : i64
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %provider_bytes = index.constant 8 : offset
+  %state = func.call @qwen38.control_create(%packet_capacity, %feedback_capacity, %context, %pool, %rows, %pins, %true, %false, %false, %provider_bytes) : (i64, i64, i64, i64, i64, i64, i1, i1, i1, offset) -> (buffer)
+  %packet_check, %provider_origin = func.call @qwen38.control_context(%state) : (buffer) -> (i64, offset)
+  %provider_view = buffer.view %state[%provider_origin] : buffer -> view<1xi32>
+  view.store %stage, %provider_view[0] : i32, view<1xi32>
+  %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @qwen38.storage(%packet_capacity, %feedback_capacity, %context, %pool, %rows, %pins, %true, %false, %false) : (i64, i64, i64, i64, i64, i64, i1, i1, i1) -> (buffer, buffer, buffer, buffer, buffer)
+  %terminal = buffer.constant utf8("<|im_end|>") : buffer
+  %shared_stages = scalar.constant 0 : i32
+  func.return %prefill, %shared_stages, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+}

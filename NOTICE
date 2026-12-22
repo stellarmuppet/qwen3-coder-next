@@ -1,0 +1,30 @@
+# Attribution and provenance
+
+This repository is a maintained, independently owned Loom model package for
+`Qwen/Qwen3-Coder-Next-FP8` (checkpoint revision
+`da6e2ed27304dd39abadd9c82ef50e8de67bdd4c`).
+
+The model weights are not part of this repository. They are distributed by the
+Qwen team under Apache-2.0:
+
+- https://huggingface.co/Qwen/Qwen3-Coder-Next-FP8
+- https://huggingface.co/Qwen/Qwen3-Coder-Next
+
+Several Loom source files and motifs are adapted from `ROCm/hrx-loom-library`
+and the installed `Qwen4-35B-A3B` / `Qwen3.8-27B` packages, which carry
+`Copyright 2026 AMD ROCm Software` and `SPDX-License-Identifier: MIT` headers.
+Those files retain their original headers; the adaptations and new files in
+this repository are published under Apache-2.0.
+
+Architectural semantics were verified against:
+
+- Hugging Face Transformers `Qwen3NextForCausalLM`
+  (`modeling_qwen3_next.py`, `configuration_qwen3_next.py`)
+- vLLM `qwen3_next.py` and `fp8_utils.py` for fine-grained block-scaled FP8
+  dynamic activation quantization
+- llama.cpp `conversion/qwen.py` and `src/models/qwen3next.cpp` for checkpoint
+  layout checks (`in_proj_qkvz` ordering and centered RMSNorm weights)
+
+The package uses the Loom text service v2 ABI from `ROCm/hrx-system` at
+`ca2bea57ff` and the Loom library sources at `8966651c` plus the sparse Qwen
+decoder shared sources on `origin/users/benvanik/library/text-speech-foundation`.

@@ -1,0 +1,364 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+//
+// Routed-expert W8A8 block-scaled contractions and combine.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+// One warp owns one output channel for a task record of up to four routes.
+// Gate and up projections share weight loads across the four routes.
+kernel.def @qwen_coder_expert_gate_up() requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  %c1024 = index.constant 1024 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c1024, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %c10 = index.constant 10 : index
+  %c4 = index.constant 4 : index
+  %c512 = index.constant 512 : index
+  %c1top = index.constant 1 : index
+  %route_capacity = index.mul %capacity, %c10 : index
+  %last_token = index.sub %capacity, %c1top : index
+  %last_route = index.sub %route_capacity, %c1top : index
+  %routes = index.mul %tokens, %c10 : index
+  %full_records = index.div %routes, %c4 : index
+  %population = index.add %full_records, %c512 : index
+  %smaller = index.cmp ult, %routes, %population : index
+  %record_max0 = scf.select %smaller, %routes, %population : index
+  %record_max = index.assume %record_max0 [range(%record_max0, 1, 2147483647)] : index
+  %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+  %task_word = view.load %task_header[0] : view<1xi32> -> i32
+  %task_value = index.cast %task_word : i32 to index
+  %record_count = index.assume %task_value [range(%task_value, 0, %record_max)] : index
+  %record_origin = index.constant 4 : offset
+  %records = buffer.view %tasks[%record_origin] : buffer -> view<327680x6xi32>
+  %total = index.mul %record_count, %c512 : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %wave = kernel.subgroup.id : index
+  %wave_ok = index.assume %wave [range(%wave, 0, 7)] : index
+  %lane = kernel.subgroup.lane.id : index
+  %lane_ok = index.assume %lane [range(%lane, 0, 31)] : index
+  %c8 = index.constant 8 : index
+  %global = index.madd %worker, %c8, %wave_ok : index
+  %stride = index.mul %workers, %c8 : index
+  %xview = buffer.view %xcodes[%origin] : buffer -> view<[%capacity]x2048xf8E4M3>
+  %xsview = buffer.view %xscales[%origin] : buffer -> view<[%capacity]x16xf32>
+  %hview = buffer.view %hidden[%origin] : buffer -> view<[%route_capacity]x512xbf16>
+  %slots = index.constant 512 : index
+  %record_stride = index.constant 1048704 : offset
+  %code_bytes = index.constant 1048576 : offset
+  %c128 = index.constant 128 : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c16 = index.constant 16 : index
+  %off0 = index.constant 0 : offset
+  %v0f4 = vector.splatf 0.0 : vector<4xf32>
+  %c0f = scalar.constant 0.0 : f32
+  %c1f = scalar.constant 1.0 : f32
+  %split = index.assume %split_arg [range(%split_arg, 0, 512)] : index
+  scf.for %work = [%global to %total step %stride] {
+    %task0 = index.div %work, %c512 : index
+    %channel0 = index.rem %work, %c512 : index
+    %task = index.assume %task0 [range(%task0, 0, 327679)] : index
+    %channel = index.assume %channel0 [range(%channel0, 0, 511)] : index
+    %slot_word = view.load %records[%task, 0] : view<327680x6xi32> -> i32
+    %live_word = view.load %records[%task, 1] : view<327680x6xi32> -> i32
+    %slot_value0 = index.cast %slot_word : i32 to index
+    %live_value0 = index.cast %live_word : i32 to index
+    %slot_value = index.assume %slot_value0 [range(%slot_value0, 0, 511)] : index
+    %live = index.assume %live_value0 [range(%live_value0, 1, 4)] : index
+    %routes_vec = vector.load %records[%task, 2] : view<327680x6xi32> -> vector<4xi32>
+    %separated = index.cmp ult, %split, %slots : index
+    %suffix = index.cmp uge, %slot_value, %split : index
+    %temporary = scalar.andi %separated, %suffix : i1
+    %base_slot = scf.select %temporary, %split, %c0 : index
+    %local = index.sub %slot_value, %base_slot : index
+    %local_ok = index.assume %local [range(%local, 0, 511)] : index
+    %gate_buffer = scf.select %temporary, %spill_gate, %gate_bank : buffer
+    %up_buffer = scf.select %temporary, %spill_up, %up_bank : buffer
+    %gate_base = scf.select %temporary, %off0, %gate_origin : offset
+    %up_base = scf.select %temporary, %off0, %up_origin : offset
+    %record_delta = index.scale %local_ok, %record_stride : index, offset -> offset
+    %g_record = index.add %gate_base, %record_delta : offset
+    %u_record = index.add %up_base, %record_delta : offset
+    %g_scale_origin = index.add %g_record, %code_bytes : offset
+    %u_scale_origin = index.add %u_record, %code_bytes : offset
+    %g_mat = buffer.view %gate_buffer[%g_record] : buffer -> view<512x2048xf8E4M3>
+    %u_mat = buffer.view %up_buffer[%u_record] : buffer -> view<512x2048xf8E4M3>
+    %g_sc = buffer.view %gate_buffer[%g_scale_origin] : buffer -> view<4x16xbf16>
+    %u_sc = buffer.view %up_buffer[%u_scale_origin] : buffer -> view<4x16xbf16>
+    %rowblock0 = index.div %channel, %c128 : index
+    %rowblock = index.assume %rowblock0 [range(%rowblock0, 0, 3)] : index
+    %within = index.mul %lane_ok, %c4 : index
+    %gsum, %usum = scf.for %b = [%c0 to %c16 step %c1](%gacc = %v0f4 : vector<4xf32>, %uacc = %v0f4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) {
+      %b_ok = index.assume %b [range(%b, 0, 15)] : index
+      %kchannel0 = index.madd %b_ok, %c128, %within : index
+      %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 2044)] : index
+      %wgq = vector.load %g_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
+      %wuq = vector.load %u_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
+      %wg = vector.extf %wgq : vector<4xf8E4M3> to vector<4xf32>
+      %wu = vector.extf %wuq : vector<4xf8E4M3> to vector<4xf32>
+      %wsg0 = view.load %g_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
+      %wsu0 = view.load %u_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
+      %wsg = scalar.extf %wsg0 : bf16 to f32
+      %wsu = scalar.extf %wsu0 : bf16 to f32
+      %gnext, %unext = scf.for %r = [%c0 to %c4 step %c1](%ga = %gacc : vector<4xf32>, %ua = %uacc : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) unroll {
+        %active = index.cmp ult, %r, %live : index
+        %ng, %nu = scf.if %active -> (vector<4xf32>, vector<4xf32>) {
+          %route_word = vector.extract %routes_vec[%r] : vector<4xi32> -> i32
+          %route0 = index.cast %route_word : i32 to index
+          %route = index.assume %route0 [range(%route0, 0, %last_route)] : index
+          %tok0 = index.div %route, %c10 : index
+          %tok = index.assume %tok0 [range(%tok0, 0, %last_token)] : index
+          %xq = vector.load %xview[%tok, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf = vector.extf %xq : vector<4xf8E4M3> to vector<4xf32>
+          %pg = vector.mulf %xf, %wg : vector<4xf32>
+          %pu = vector.mulf %xf, %wu : vector<4xf32>
+          %pgr = vector.reduce<addf> %pg, %c0f : vector<4xf32>, f32
+          %pur = vector.reduce<addf> %pu, %c0f : vector<4xf32>, f32
+          %dg = kernel.subgroup.reduce<addf> %pgr : f32
+          %du = kernel.subgroup.reduce<addf> %pur : f32
+          %xs = view.load %xsview[%tok, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %fg = scalar.mulf %xs, %wsg : f32
+          %fu = scalar.mulf %xs, %wsu : f32
+          %cg = scalar.mulf %dg, %fg : f32
+          %cu = scalar.mulf %du, %fu : f32
+          %vg = vector.insert %cg into %v0f4[%r] : f32, vector<4xf32>
+          %vu = vector.insert %cu into %v0f4[%r] : f32, vector<4xf32>
+          %gg = vector.addf %ga, %vg : vector<4xf32>
+          %uu = vector.addf %ua, %vu : vector<4xf32>
+          scf.yield %gg, %uu : vector<4xf32>, vector<4xf32>
+        } else {
+          scf.yield %ga, %ua : vector<4xf32>, vector<4xf32>
+        }
+        scf.yield %ng, %nu : vector<4xf32>, vector<4xf32>
+      }
+      scf.yield %gnext, %unext : vector<4xf32>, vector<4xf32>
+    }
+    scf.for %r = [%c0 to %c4 step %c1] unroll {
+      %active = index.cmp ult, %r, %live : index
+      scf.if %active {
+        %route_word = vector.extract %routes_vec[%r] : vector<4xi32> -> i32
+        %route0 = index.cast %route_word : i32 to index
+        %route = index.assume %route0 [range(%route0, 0, %last_route)] : index
+        %gs = vector.extract %gsum[%r] : vector<4xf32> -> f32
+        %us = vector.extract %usum[%r] : vector<4xf32> -> f32
+        %ng = scalar.negf %gs : f32
+        %ex = scalar.expf<afn> %ng : f32
+        %den = scalar.addf %c1f, %ex : f32
+        %silu = scalar.divf %gs, %den : f32
+        %prod = scalar.mulf %silu, %us : f32
+        %packed = scalar.fptrunc %prod : f32 to bf16
+        view.store %packed, %hview[%route, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      }
+    }
+  }
+  kernel.return
+}
+
+// Down projection: 512 -> 2048 for each route row.
+kernel.def @qwen_coder_expert_down() requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  %c1024 = index.constant 1024 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c1024, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %c10 = index.constant 10 : index
+  %c4 = index.constant 4 : index
+  %c512 = index.constant 512 : index
+  %c2048 = index.constant 2048 : index
+  %c1top = index.constant 1 : index
+  %route_capacity = index.mul %capacity, %c10 : index
+  %last_token = index.sub %capacity, %c1top : index
+  %last_route = index.sub %route_capacity, %c1top : index
+  %routes = index.mul %tokens, %c10 : index
+  %full_records = index.div %routes, %c4 : index
+  %population = index.add %full_records, %c512 : index
+  %smaller = index.cmp ult, %routes, %population : index
+  %record_max0 = scf.select %smaller, %routes, %population : index
+  %record_max = index.assume %record_max0 [range(%record_max0, 1, 2147483647)] : index
+  %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+  %task_word = view.load %task_header[0] : view<1xi32> -> i32
+  %task_value = index.cast %task_word : i32 to index
+  %record_count = index.assume %task_value [range(%task_value, 0, %record_max)] : index
+  %record_origin = index.constant 4 : offset
+  %records = buffer.view %tasks[%record_origin] : buffer -> view<327680x6xi32>
+  %total = index.mul %record_count, %c2048 : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %wave = kernel.subgroup.id : index
+  %wave_ok = index.assume %wave [range(%wave, 0, 7)] : index
+  %lane = kernel.subgroup.lane.id : index
+  %lane_ok = index.assume %lane [range(%lane, 0, 31)] : index
+  %c8 = index.constant 8 : index
+  %global = index.madd %worker, %c8, %wave_ok : index
+  %stride = index.mul %workers, %c8 : index
+  %xview = buffer.view %xcodes[%origin] : buffer -> view<[%route_capacity]x512xf8E4M3>
+  %xsview = buffer.view %xscales[%origin] : buffer -> view<[%route_capacity]x4xf32>
+  %oview = buffer.view %output[%origin] : buffer -> view<[%route_capacity]x2048xbf16>
+  %slots = index.constant 512 : index
+  %record_stride = index.constant 1048704 : offset
+  %code_bytes = index.constant 1048576 : offset
+  %c128 = index.constant 128 : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c16 = index.constant 16 : index
+  %off0 = index.constant 0 : offset
+  %v0f4 = vector.splatf 0.0 : vector<4xf32>
+  %c0f = scalar.constant 0.0 : f32
+  %split = index.assume %split_arg [range(%split_arg, 0, 512)] : index
+  scf.for %work = [%global to %total step %stride] {
+    %task0 = index.div %work, %c2048 : index
+    %channel0 = index.rem %work, %c2048 : index
+    %task = index.assume %task0 [range(%task0, 0, 327679)] : index
+    %channel = index.assume %channel0 [range(%channel0, 0, 2047)] : index
+    %slot_word = view.load %records[%task, 0] : view<327680x6xi32> -> i32
+    %live_word = view.load %records[%task, 1] : view<327680x6xi32> -> i32
+    %slot_value0 = index.cast %slot_word : i32 to index
+    %live_value0 = index.cast %live_word : i32 to index
+    %slot_value = index.assume %slot_value0 [range(%slot_value0, 0, 511)] : index
+    %live = index.assume %live_value0 [range(%live_value0, 1, 4)] : index
+    %routes_vec = vector.load %records[%task, 2] : view<327680x6xi32> -> vector<4xi32>
+    %separated = index.cmp ult, %split, %slots : index
+    %suffix = index.cmp uge, %slot_value, %split : index
+    %temporary = scalar.andi %separated, %suffix : i1
+    %base_slot = scf.select %temporary, %split, %c0 : index
+    %local = index.sub %slot_value, %base_slot : index
+    %local_ok = index.assume %local [range(%local, 0, 511)] : index
+    %down_buffer = scf.select %temporary, %spill_down, %down_bank : buffer
+    %down_base = scf.select %temporary, %off0, %down_origin : offset
+    %record_delta = index.scale %local_ok, %record_stride : index, offset -> offset
+    %d_record = index.add %down_base, %record_delta : offset
+    %d_scale_origin = index.add %d_record, %code_bytes : offset
+    %d_mat = buffer.view %down_buffer[%d_record] : buffer -> view<2048x512xf8E4M3>
+    %d_sc = buffer.view %down_buffer[%d_scale_origin] : buffer -> view<16x4xbf16>
+    %rowblock0 = index.div %channel, %c128 : index
+    %rowblock = index.assume %rowblock0 [range(%rowblock0, 0, 15)] : index
+    %within = index.mul %lane_ok, %c4 : index
+    %dsum = scf.for %b = [%c0 to %c4 step %c1](%dacc = %v0f4 : vector<4xf32>) -> (vector<4xf32>) {
+      %b_ok = index.assume %b [range(%b, 0, 3)] : index
+      %kchannel0 = index.madd %b_ok, %c128, %within : index
+      %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 508)] : index
+      %wdq = vector.load %d_mat[%channel, %kchannel] : view<2048x512xf8E4M3> -> vector<4xf8E4M3>
+      %wd = vector.extf %wdq : vector<4xf8E4M3> to vector<4xf32>
+      %wsd0 = view.load %d_sc[%rowblock, %b_ok] : view<16x4xbf16> -> bf16
+      %wsd = scalar.extf %wsd0 : bf16 to f32
+      %dnext = scf.for %r = [%c0 to %c4 step %c1](%da = %dacc : vector<4xf32>) -> (vector<4xf32>) unroll {
+        %active = index.cmp ult, %r, %live : index
+        %nd = scf.if %active -> (vector<4xf32>) {
+          %route_word = vector.extract %routes_vec[%r] : vector<4xi32> -> i32
+          %route0 = index.cast %route_word : i32 to index
+          %route = index.assume %route0 [range(%route0, 0, %last_route)] : index
+          %xq = vector.load %xview[%route, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf = vector.extf %xq : vector<4xf8E4M3> to vector<4xf32>
+          %pd = vector.mulf %xf, %wd : vector<4xf32>
+          %pdr = vector.reduce<addf> %pd, %c0f : vector<4xf32>, f32
+          %dd = kernel.subgroup.reduce<addf> %pdr : f32
+          %xs = view.load %xsview[%route, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %factor = scalar.mulf %xs, %wsd : f32
+          %contrib = scalar.mulf %dd, %factor : f32
+          %vd = vector.insert %contrib into %v0f4[%r] : f32, vector<4xf32>
+          %next = vector.addf %da, %vd : vector<4xf32>
+          scf.yield %next : vector<4xf32>
+        } else {
+          scf.yield %da : vector<4xf32>
+        }
+        scf.yield %nd : vector<4xf32>
+      }
+      scf.yield %dnext : vector<4xf32>
+    }
+    scf.for %r = [%c0 to %c4 step %c1] unroll {
+      %active = index.cmp ult, %r, %live : index
+      scf.if %active {
+        %route_word = vector.extract %routes_vec[%r] : vector<4xi32> -> i32
+        %route0 = index.cast %route_word : i32 to index
+        %route = index.assume %route0 [range(%route0, 0, %last_route)] : index
+        %value = vector.extract %dsum[%r] : vector<4xf32> -> f32
+        %packed = scalar.fptrunc %value : f32 to bf16
+        view.store %packed, %oview[%route, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      }
+    }
+  }
+  kernel.return
+}
+
+// Combine top-10 routed expert outputs plus the gated shared expert.
+kernel.def @qwen_coder_experts_combine() {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%epoch: buffer, %routed: buffer, %weights: buffer, %shared: buffer, %shared_gate: buffer, %output: buffer, %directory: buffer, %publish: i32) {
+  %origin = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %token_value = index.cast %word : i32 to index
+  %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %c10 = index.constant 10 : index
+  %c8 = index.constant 8 : index
+  %c1top2 = index.constant 1 : index
+  %route_capacity = index.mul %capacity, %c10 : index
+  %last_token2 = index.sub %capacity, %c1top2 : index
+  %last_route2 = index.sub %route_capacity, %c1top2 : index
+  %rview = buffer.view %routed[%origin] : buffer -> view<[%route_capacity]x2048xbf16>
+  %wview = buffer.view %weights[%origin] : buffer -> view<[%capacity]x10xf32>
+  %sview = buffer.view %shared[%origin] : buffer -> view<[%capacity]x2048xbf16>
+  %gview = buffer.view %shared_gate[%origin] : buffer -> view<[%capacity]xf32>
+  %oview = buffer.view %output[%origin] : buffer -> view<[%capacity]x2048xbf16>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c0f = scalar.constant 0.0 : f32
+  %c0_i = scalar.constant 0 : i32
+  %publish_word = scalar.cmpi ne, %publish, %c0_i : i32
+  scf.if %publish_word {
+    %dir = buffer.view %directory[%origin] : buffer -> view<1xi32>
+    %is_first_thread = index.cmp eq, %thread, %c0 : index
+    %is_first_worker = index.cmp eq, %worker, %c0 : index
+    %is_first = scalar.andi %is_first_thread, %is_first_worker : i1
+    scf.if %is_first {
+      %c1i = scalar.constant 1 : i32
+      view.store %c1i, %dir[0] : i32, view<1xi32>
+    }
+  }
+  %chunk = index.mul %thread, %c8 : index
+  %ch_ok = index.assume %chunk [range(%chunk, 0, 2040)] : index
+  scf.for %token = [%worker to %tokens step %workers] {
+    %tok = index.assume %token [range(%token, 0, %last_token2), lt(%token, %capacity)] : index
+    %sg = view.load %gview[%tok] : view<[%capacity]xf32> -> f32
+    %sv = vector.load %sview[%tok, %ch_ok] : view<[%capacity]x2048xbf16> -> vector<8xbf16>
+    %sf = vector.extf %sv : vector<8xbf16> to vector<8xf32>
+    %sgv = vector.splat %sg : vector<8xf32>
+    %init = vector.mulf %sf, %sgv : vector<8xf32>
+    %acc = scf.for %r = [%c0 to %c10 step %c1](%sum = %init : vector<8xf32>) -> (vector<8xf32>) {
+      %r_ok = index.assume %r [range(%r, 0, 9)] : index
+      %route0 = index.madd %tok, %c10, %r_ok : index
+      %route = index.assume %route0 [range(%route0, 0, %last_route2), lt(%route0, %route_capacity)] : index
+      %rv = vector.load %rview[%route, %ch_ok] : view<[%route_capacity]x2048xbf16> -> vector<8xbf16>
+      %rf = vector.extf %rv : vector<8xbf16> to vector<8xf32>
+      %wt = view.load %wview[%tok, %r_ok] : view<[%capacity]x10xf32> -> f32
+      %wv = vector.splat %wt : vector<8xf32>
+      %next = vector.fmaf %rf, %wv, %sum : vector<8xf32>
+      scf.yield %next : vector<8xf32>
+    }
+    %packed = vector.fptrunc %acc : vector<8xf32> to vector<8xbf16>
+    vector.store %packed, %oview[%tok, %ch_ok] : vector<8xbf16>, view<[%capacity]x2048xbf16>
+  }
+  kernel.return
+}

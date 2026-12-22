@@ -1,0 +1,361 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+//
+// Target decoder program for Qwen3-Coder-Next-FP8. Runs one packed epoch
+// through all 48 layers, updating persistent GDN/KV state and sampling the
+// requested output rows.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+config.decl @flash_next.span_capacity : %value: index where [range(%value, 1, 2147483647)]
+config.decl @flash_next.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
+config.decl @flash_next.pool_capacity : %value: index where [range(%value, 64, 2147483584), multiple_of(%value, 64)]
+config.decl @qwen38.packet_capacity : %value: index where [range(%value, 2, 2147483646), multiple_of(%value, 2)]
+config.decl @qwen_coder.experts.host_layers : %value: index where [range(%value, 0, 48)]
+config.decl @qwen_coder.experts.retained : %value: index where [range(%value, 0, 512)]
+config.decl @qwen_coder.rows : %value: index where [range(%value, 1, 1024)]
+
+func.decl pure @qwen_coder_overflow_bytes(%tokens: index, %retained: index) -> (offset)
+
+kernel.decl @flash_next_map_tokens(%neural_enabled: i1) launch(%epoch: buffer, %mapping: buffer)
+
+kernel.decl @qwen_coder_embedding() launch(%epoch: buffer, %tokens: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_quantize_2048() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_quantize_4096() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_quantize_512() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_quantize_routes() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_fp8_in_proj_qkvz() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_4096_2048() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_attn_q() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_2048_512() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_512_2048() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_bf16_in_proj_ba() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_bf16_lm_head() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_rmsnorm_2048() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_rmsnorm_256() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_add_2048() launch(%epoch: buffer, %a: buffer, %b: buffer)
+kernel.decl @qwen_coder_swiglu_512() launch(%epoch: buffer, %gate: buffer, %up: buffer, %output: buffer)
+kernel.decl @qwen_coder_gdn_layout() launch(%epoch: buffer, %qkvz: buffer, %ba: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
+kernel.decl @qwen_coder_attn_q_prepare() launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer)
+kernel.decl @qwen_coder_attn_kv_prepare() launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
+kernel.decl @qwen_coder_attention() launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer)
+kernel.decl @qwen_coder_expert_gate_up() launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer)
+kernel.decl @qwen_coder_expert_down() launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer)
+kernel.decl @qwen_coder_experts_combine() launch(%epoch: buffer, %routed: buffer, %weights: buffer, %shared: buffer, %shared_gate: buffer, %output: buffer, %directory: buffer, %publish: i32)
+kernel.decl @qwen_coder_select_rows() launch(%epoch: buffer, %input: buffer, %selected: buffer)
+kernel.decl @qwen_coder_sample() launch(%epoch: buffer, %logits: buffer, %output: buffer)
+
+kernel.decl @gdn_convolve(%active_spans: index) launch(%row_capacity: index, %span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %weight_arg: buffer, %history_arg: buffer, %convolved_arg: buffer, %norm_arg: buffer)
+kernel.decl @gdn_recur(%span_count: index) launch(%span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %norm_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %state_arg: buffer, %output_arg: buffer)
+kernel.decl @gdn_gate(%live_rows: index) launch(%span_arg: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+
+kernel.decl @route_project_shared(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer)
+kernel.decl @route_select(%active_rows: index) launch(%span_arg: buffer, %logits_arg: buffer, %ids_arg: buffer, %weights_arg: buffer)
+
+kernel.decl @expert_routes(%neural_enabled: i1) launch(%record_rows_arg: index, %epoch_arg: buffer, %ids_arg: buffer, %ranks_arg: buffer, %tasks_arg: buffer)
+kernel.decl @flash_next_cache_routes(%enabled: i1) launch(%distance: index, %state: buffer, %epoch: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer)
+kernel.decl @flash_next_cache_fill_split(%enabled: i1) launch(%gate_bytes: index, %down_bytes: index, %state: buffer, %src_gate: buffer, %src_up: buffer, %src_down: buffer, %gate: buffer, %up: buffer, %down: buffer, %spill_g: buffer, %spill_u: buffer, %spill_d: buffer)
+
+command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %tokens: buffer, %outputs: buffer) {
+  %origin = index.constant 0 : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c10 = index.constant 10 : index
+  %c16 = index.constant 16 : index
+  %c24 = index.constant 24 : index
+  %c32 = index.constant 32 : index
+  %c40 = index.constant 40 : index
+  %c48 = index.constant 48 : index
+  %c64 = index.constant 64 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %c512 = index.constant 512 : index
+  %c1024 = index.constant 1024 : index
+  %c2048 = index.constant 2048 : index
+  %c4096 = index.constant 4096 : index
+  %c8192 = index.constant 8192 : index
+  %c12288 = index.constant 12288 : index
+  %c151936 = index.constant 151936 : index
+  %c4352 = index.constant 4352 : offset
+  %c4352i = index.constant 4352 : index
+  %c1048704i = index.constant 1048704 : index
+  %c1048576 = index.constant 1048576 : offset
+  %c1048704 = index.constant 1048704 : offset
+  %c4o = index.constant 4 : offset
+  %c16o = index.constant 16 : offset
+  %c40o = index.constant 40 : offset
+  %c512o = index.constant 512 : offset
+  %c1024o = index.constant 1024 : offset
+  %c2048o = index.constant 2048 : offset
+  %c4096o = index.constant 4096 : offset
+  %c128o = index.constant 128 : offset
+  %c64o = index.constant 64 : offset
+  %o0 = index.constant 0 : offset
+  %capacity = config.get @flash_next.token_count : index
+  %context = config.get @flash_next.context_capacity : index
+  %pool = config.get @flash_next.pool_capacity : index
+  %span_cap = config.get @flash_next.span_capacity : index
+  %packet_cap = config.get @qwen38.packet_capacity : index
+  %retained = config.get @qwen_coder.experts.retained : index
+  %host_layers = config.get @qwen_coder.experts.host_layers : index
+  %route_capacity = index.mul %capacity, %c10 : index
+  %enabled = scalar.constant true : i1
+  %pub1 = scalar.constant 1 : i32
+  %pub0 = scalar.constant 0 : i32
+
+  // Workspace allocations, reused across layers.
+  %bytes_normed = index.scale %capacity, %c4096o : index, offset -> offset
+  %normed = buffer.alloca<global> align(256) %bytes_normed : buffer
+  %bytes_codes2048 = index.scale %capacity, %c2048o : index, offset -> offset
+  %codes2048 = buffer.alloca<global> align(256) %bytes_codes2048 : buffer
+  %bytes_scales2048 = index.scale %capacity, %c64o : index, offset -> offset
+  %scales2048 = buffer.alloca<global> align(256) %bytes_scales2048 : buffer
+  %bytes_codes4096 = index.scale %capacity, %c4096o : index, offset -> offset
+  %codes4096 = buffer.alloca<global> align(256) %bytes_codes4096 : buffer
+  %bytes_scales4096 = index.scale %capacity, %c128o : index, offset -> offset
+  %scales4096 = buffer.alloca<global> align(256) %bytes_scales4096 : buffer
+  %bytes_codes512 = index.scale %capacity, %c512o : index, offset -> offset
+  %codes512 = buffer.alloca<global> align(256) %bytes_codes512 : buffer
+  %bytes_scales512 = index.scale %capacity, %c16o : index, offset -> offset
+  %scales512 = buffer.alloca<global> align(256) %bytes_scales512 : buffer
+  %bytes_route_codes = index.scale %route_capacity, %c512o : index, offset -> offset
+  %route_codes = buffer.alloca<global> align(256) %bytes_route_codes : buffer
+  %bytes_route_scales = index.scale %route_capacity, %c16o : index, offset -> offset
+  %route_scales = buffer.alloca<global> align(256) %bytes_route_scales : buffer
+  %c24576o = index.constant 24576 : offset
+  %bytes_gdn_raw = index.scale %capacity, %c24576o : index, offset -> offset
+  %gdn_raw = buffer.alloca<global> align(256) %bytes_gdn_raw : buffer
+  %bytes_gdn_ba = index.scale %capacity, %c128o : index, offset -> offset
+  %gdn_ba_out = buffer.alloca<global> align(256) %bytes_gdn_ba : buffer
+  %c16384o = index.constant 16384 : offset
+  %bytes_qkv = index.scale %capacity, %c16384o : index, offset -> offset
+  %qkv = buffer.alloca<global> align(256) %bytes_qkv : buffer
+  %c8192o = index.constant 8192 : offset
+  %bytes_z = index.scale %capacity, %c8192o : index, offset -> offset
+  %z = buffer.alloca<global> align(256) %bytes_z : buffer
+  %bytes_alpha = index.scale %capacity, %c128o : index, offset -> offset
+  %gdn_alpha = buffer.alloca<global> align(256) %bytes_alpha : buffer
+  %gdn_beta = buffer.alloca<global> align(256) %bytes_alpha : buffer
+  %gdn_norm = buffer.alloca<global> align(256) %bytes_qkv : buffer
+  %gdn_inv = buffer.alloca<global> align(256) %bytes_alpha : buffer
+  %gdn_rawout = buffer.alloca<global> align(256) %bytes_z : buffer
+  %gdn_gated = buffer.alloca<global> align(256) %bytes_z : buffer
+  %proj_out = buffer.alloca<global> align(256) %bytes_normed : buffer
+  %qproj = buffer.alloca<global> align(256) %bytes_qkv : buffer
+  %bytes_kvproj = index.scale %capacity, %c1024o : index, offset -> offset
+  %kproj = buffer.alloca<global> align(256) %bytes_kvproj : buffer
+  %vproj = buffer.alloca<global> align(256) %bytes_kvproj : buffer
+  %query = buffer.alloca<global> align(256) %bytes_z : buffer
+  %gate = buffer.alloca<global> align(256) %bytes_z : buffer
+  %attn_out = buffer.alloca<global> align(256) %bytes_z : buffer
+  %bytes_512 = index.scale %capacity, %c1024o : index, offset -> offset
+  %shared_gate_proj = buffer.alloca<global> align(256) %bytes_512 : buffer
+  %shared_up_proj = buffer.alloca<global> align(256) %bytes_512 : buffer
+  %shared_hidden = buffer.alloca<global> align(256) %bytes_512 : buffer
+  %shared_out = buffer.alloca<global> align(256) %bytes_normed : buffer
+  %branch = buffer.alloca<global> align(256) %bytes_normed : buffer
+  %bytes_routed_hidden = index.scale %route_capacity, %c1024o : index, offset -> offset
+  %routed_hidden = buffer.alloca<global> align(256) %bytes_routed_hidden : buffer
+  %bytes_routed_down = index.scale %route_capacity, %c4096o : index, offset -> offset
+  %routed_down = buffer.alloca<global> align(256) %bytes_routed_down : buffer
+  %bytes_router = index.scale %capacity, %c2048o : index, offset -> offset
+  %router_logits = buffer.alloca<global> align(256) %bytes_router : buffer
+  %bytes_ids = index.scale %capacity, %c40o : index, offset -> offset
+  %ids = buffer.alloca<global> align(256) %bytes_ids : buffer
+  %moe_weights = buffer.alloca<global> align(256) %bytes_ids : buffer
+  %shared_gate_out = buffer.alloca<global> align(256) %bytes_ids : buffer
+  %bytes_ranks = index.scale %route_capacity, %c4o : index, offset -> offset
+  %ranks = buffer.alloca<global> align(256) %bytes_ranks : buffer
+  %bytes_mapping = index.scale %capacity, %c16o : index, offset -> offset
+  %mapping = buffer.alloca<global> align(256) %bytes_mapping : buffer
+  %bytes_selected = index.scale %span_cap, %c4096o : index, offset -> offset
+  %selected_norm = buffer.alloca<global> align(256) %bytes_selected : buffer
+  %c303872o = index.constant 303872 : offset
+  %bytes_logits = index.scale %span_cap, %c303872o : index, offset -> offset
+  %logits = buffer.alloca<global> align(256) %bytes_logits : buffer
+  // Expert task table size: 4 + min(routes, routes/4 + 512) * 24.
+  %full_records = index.div %route_capacity, %c4 : index
+  %pop_bound = index.add %full_records, %c512 : index
+  %smaller = index.cmp ult, %route_capacity, %pop_bound : index
+  %record_bound = scf.select %smaller, %route_capacity, %pop_bound : index
+  %task_payload = index.mul %record_bound, %c24 : index
+  %task_bytes_i = index.add %task_payload, %c4 : index
+  %task_bytes = index.cast %task_bytes_i : index to offset
+  %tasks = buffer.alloca<global> align(256) %task_bytes : buffer
+
+  // Spill banks are sized for the maximum distinct overflow experts per epoch.
+  %spill_bytes = func.call pure @qwen_coder_overflow_bytes(%capacity, %retained) : (index, index) -> (offset)
+  %has_spill = index.cmp ne, %spill_bytes, %o0 : offset
+  %spill_g, %spill_u, %spill_d = scf.if %has_spill -> (buffer, buffer, buffer) {
+    %sg = buffer.alloca<global> align(256) %spill_bytes : buffer
+    %su = buffer.alloca<global> align(256) %spill_bytes : buffer
+    %sd = buffer.alloca<global> align(256) %spill_bytes : buffer
+    scf.yield %sg, %su, %sd : buffer, buffer, buffer
+  } else {
+    scf.yield %residual, %residual, %residual : buffer, buffer, buffer
+  }
+
+  // Cache geometry in the residual root after the hidden stream.
+  %packet_activation_bytes = index.scale %packet_cap, %c4096o : index, offset -> offset
+  %host_start = index.sub %c48, %host_layers : index
+  %retained_nonzero = index.cmp ne, %retained, %origin : index
+  %cache_start = scf.select %retained_nonzero, %host_start, %c48 : index
+  %cache_layers = scf.select %retained_nonzero, %host_layers, %origin : index
+  %directories_bytes_i = index.mul %cache_layers, %c4352i : index
+  %directories_bytes = index.cast %directories_bytes_i : index to offset
+  %bank_base = index.add %packet_activation_bytes, %directories_bytes : offset
+  %layer_bank_stride_i = index.mul %retained, %c1048704i : index
+  %layer_bank_stride = index.cast %layer_bank_stride_i : index to offset
+  %total_bank_i = index.mul %cache_layers, %layer_bank_stride_i : index
+  %total_bank = index.cast %total_bank_i : index to offset
+  %plane_bytes_i = index.mul %pool, %c2048 : index
+  %plane_bytes = index.cast %plane_bytes_i : index to offset
+
+  kernel.launch @flash_next_map_tokens[%enabled](%epoch, %mapping) : [i1](buffer, buffer)
+
+  %embed_weight = command.parameter %parameters, "model.embed_tokens.weight" : view<151936x2048xbf16>
+  kernel.launch @qwen_coder_embedding(%epoch, %tokens, %embed_weight, %residual) : (buffer, buffer, view<151936x2048xbf16>, buffer)
+
+  scf.for %layer = [%c0 to %c48 step %c1] unroll {
+    %group = index.div %layer, %c4 : index
+    %kind = index.rem %layer, %c4 : index
+    %is_attn = index.cmp eq, %kind, %c3 : index
+    %input_gamma = command.parameter %parameters, "gamma/model.layers.{}.input_layernorm.weight"[%layer] : view<2048xf32>
+    %post_gamma = command.parameter %parameters, "gamma/model.layers.{}.post_attention_layernorm.weight"[%layer] : view<2048xf32>
+    %router_weight = command.parameter %parameters, "widen/model.layers.{}.mlp.gate.weight"[%layer] : view<512x2048xf32>
+    %shared_gate_weight = command.parameter %parameters, "widen/model.layers.{}.mlp.shared_expert_gate.weight"[%layer] : view<2048xf32>
+    %s_gate_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.gate_proj.weight"[%layer] : view<512x2048xf8E4M3>
+    %s_gate_scales = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.gate_proj.weight_scale_inv"[%layer] : view<4x16xbf16>
+    %s_up_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.up_proj.weight"[%layer] : view<512x2048xf8E4M3>
+    %s_up_scales = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.up_proj.weight_scale_inv"[%layer] : view<4x16xbf16>
+    %s_down_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.down_proj.weight"[%layer] : view<2048x512xf8E4M3>
+    %s_down_scales = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.down_proj.weight_scale_inv"[%layer] : view<16x4xbf16>
+
+    kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %residual, %input_gamma, %normed) : (buffer, buffer, view<2048xf32>, buffer)
+    kernel.launch @qwen_coder_quantize_2048(%epoch, %normed, %codes2048, %scales2048) : (buffer, buffer, buffer, buffer)
+
+    scf.if %is_attn {
+      // Full attention layer, ordinal = layer / 4.
+      %q_weight = command.parameter %parameters, "model.layers.{}.self_attn.q_proj.weight"[%layer] : view<8192x2048xf8E4M3>
+      %q_scales = command.parameter %parameters, "model.layers.{}.self_attn.q_proj.weight_scale_inv"[%layer] : view<64x16xbf16>
+      %k_weight = command.parameter %parameters, "model.layers.{}.self_attn.k_proj.weight"[%layer] : view<512x2048xf8E4M3>
+      %k_scales = command.parameter %parameters, "model.layers.{}.self_attn.k_proj.weight_scale_inv"[%layer] : view<4x16xbf16>
+      %v_weight = command.parameter %parameters, "model.layers.{}.self_attn.v_proj.weight"[%layer] : view<512x2048xf8E4M3>
+      %v_scales = command.parameter %parameters, "model.layers.{}.self_attn.v_proj.weight_scale_inv"[%layer] : view<4x16xbf16>
+      %o_weight = command.parameter %parameters, "model.layers.{}.self_attn.o_proj.weight"[%layer] : view<2048x4096xf8E4M3>
+      %o_scales = command.parameter %parameters, "model.layers.{}.self_attn.o_proj.weight_scale_inv"[%layer] : view<16x32xbf16>
+      %q_norm_weight = command.parameter %parameters, "gamma/model.layers.{}.self_attn.q_norm.weight"[%layer] : view<256xf32>
+      %k_norm_weight = command.parameter %parameters, "gamma/model.layers.{}.self_attn.k_norm.weight"[%layer] : view<256xf32>
+      kernel.launch @qwen_coder_fp8_attn_q(%epoch, %codes2048, %scales2048, %q_weight, %q_scales, %qproj) : (buffer, buffer, buffer, view<8192x2048xf8E4M3>, view<64x16xbf16>, buffer)
+      kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %k_weight, %k_scales, %kproj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+      kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %v_weight, %v_scales, %vproj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+      kernel.launch @qwen_coder_attn_q_prepare(%epoch, %qproj, %q_norm_weight, %query, %gate, %mapping) : (buffer, buffer, view<256xf32>, buffer, buffer, buffer)
+      %plane_origin_i = index.mul %group, %plane_bytes_i : index
+      %plane_origin = index.cast %plane_origin_i : index to offset
+      kernel.launch @qwen_coder_attn_kv_prepare(%epoch, %kproj, %vproj, %k_norm_weight, %state, %rows, %mapping, %plane_origin) : (buffer, buffer, buffer, view<256xf32>, buffer, buffer, buffer, offset)
+      kernel.launch @qwen_coder_attention(%epoch, %query, %gate, %state, %rows, %mapping, %plane_origin, %attn_out) : (buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
+      kernel.launch @qwen_coder_quantize_4096(%epoch, %attn_out, %codes4096, %scales4096) : (buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_fp8_linear_4096_2048(%epoch, %codes4096, %scales4096, %o_weight, %o_scales, %proj_out) : (buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
+    } else {
+      // Gated DeltaNet layer.
+      %gdn_qkvz = command.parameter %parameters, "model.layers.{}.linear_attn.in_proj_qkvz.weight"[%layer] : view<12288x2048xf8E4M3>
+      %gdn_qkvz_scales = command.parameter %parameters, "model.layers.{}.linear_attn.in_proj_qkvz.weight_scale_inv"[%layer] : view<96x16xbf16>
+      %gdn_ba_weight = command.parameter %parameters, "model.layers.{}.linear_attn.in_proj_ba.weight"[%layer] : view<64x2048xbf16>
+      %gdn_out_weight = command.parameter %parameters, "model.layers.{}.linear_attn.out_proj.weight"[%layer] : view<2048x4096xf8E4M3>
+      %gdn_out_scales = command.parameter %parameters, "model.layers.{}.linear_attn.out_proj.weight_scale_inv"[%layer] : view<16x32xbf16>
+      %gdn_conv = command.parameter %parameters, "widen/model.layers.{}.linear_attn.conv1d.weight"[%layer] : view<8192x4xf32>
+      %gdn_a = command.parameter %parameters, "decay/model.layers.{}.linear_attn.A_log"[%layer] : view<32xf32>
+      %gdn_bias = command.parameter %parameters, "widen/model.layers.{}.linear_attn.dt_bias"[%layer] : view<32xf32>
+      %gdn_norm_weight = command.parameter %parameters, "widen/model.layers.{}.linear_attn.norm.weight"[%layer] : view<128xf32>
+      kernel.launch @qwen_coder_fp8_in_proj_qkvz(%epoch, %codes2048, %scales2048, %gdn_qkvz, %gdn_qkvz_scales, %gdn_raw) : (buffer, buffer, buffer, view<12288x2048xf8E4M3>, view<96x16xbf16>, buffer)
+      kernel.launch @qwen_coder_bf16_in_proj_ba(%epoch, %normed, %gdn_ba_weight, %gdn_ba_out) : (buffer, buffer, view<64x2048xbf16>, buffer)
+      kernel.launch @qwen_coder_gdn_layout(%epoch, %gdn_raw, %gdn_ba_out, %qkv, %z, %gdn_alpha, %gdn_beta) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      %gdn_ordinal = index.sub %layer, %group : index
+      %matrix_bytes_i = index.constant 2097152 : index
+      %stride_bytes_i = index.constant 2146304 : index
+      %state_origin_i = index.mul %gdn_ordinal, %stride_bytes_i : index
+      %state_origin = index.cast %state_origin_i : index to offset
+      %history_origin_i = index.add %state_origin_i, %matrix_bytes_i : index
+      %history_origin = index.cast %history_origin_i : index to offset
+      kernel.launch @gdn_convolve[%span_cap](%capacity, %epoch, %rows, %history_origin, %qkv, %gdn_conv, %state, %gdn_norm, %gdn_inv) : [index](index, buffer, buffer, offset, buffer, view<8192x4xf32>, buffer, buffer, buffer)
+      kernel.launch @gdn_recur[%span_cap](%epoch, %rows, %state_origin, %gdn_norm, %gdn_inv, %gdn_alpha, %gdn_beta, %gdn_a, %gdn_bias, %state, %gdn_rawout) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer, buffer)
+      kernel.launch @gdn_gate[%capacity](%epoch, %gdn_rawout, %z, %gdn_norm_weight, %gdn_gated) : [index](buffer, buffer, buffer, view<128xf32>, buffer)
+      kernel.launch @qwen_coder_quantize_4096(%epoch, %gdn_gated, %codes4096, %scales4096) : (buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_fp8_linear_4096_2048(%epoch, %codes4096, %scales4096, %gdn_out_weight, %gdn_out_scales, %proj_out) : (buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
+    }
+    kernel.launch @qwen_coder_add_2048(%epoch, %residual, %proj_out) : (buffer, buffer, buffer)
+
+    // Post-attention normalization and MoE input quantization.
+    kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %residual, %post_gamma, %normed) : (buffer, buffer, view<2048xf32>, buffer)
+    kernel.launch @qwen_coder_quantize_2048(%epoch, %normed, %codes2048, %scales2048) : (buffer, buffer, buffer, buffer)
+
+    // Router over BF16 normalized hidden states; outputs normalized top-10 weights.
+    kernel.launch @route_project_shared[%capacity](%epoch, %normed, %router_weight, %shared_gate_weight, %router_logits, %shared_gate_out) : [index](buffer, buffer, view<512x2048xf32>, view<2048xf32>, buffer, buffer)
+    kernel.launch @route_select[%capacity](%epoch, %router_logits, %ids, %moe_weights) : [index](buffer, buffer, buffer, buffer)
+
+    // Shared expert branch.
+    kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %s_gate_weight, %s_gate_scales, %shared_gate_proj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+    kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %s_up_weight, %s_up_scales, %shared_up_proj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+    kernel.launch @qwen_coder_swiglu_512(%epoch, %shared_gate_proj, %shared_up_proj, %shared_hidden) : (buffer, buffer, buffer, buffer)
+    kernel.launch @qwen_coder_quantize_512(%epoch, %shared_hidden, %codes512, %scales512) : (buffer, buffer, buffer, buffer)
+    kernel.launch @qwen_coder_fp8_linear_512_2048(%epoch, %codes512, %scales512, %s_down_weight, %s_down_scales, %shared_out) : (buffer, buffer, buffer, view<2048x512xf8E4M3>, view<16x4xbf16>, buffer)
+
+    // Routed experts.
+    %in_cache = index.cmp uge, %layer, %cache_start : index
+    %in_host = index.cmp uge, %layer, %host_start : index
+    %routed_bank = scf.select %in_host, %cold, %parameters : buffer
+    %gate_bank_key = command.parameter %routed_bank, "gate/model.layers.{}.mlp.experts."[%layer] : view<512x1048704xi8>
+    %up_bank_key = command.parameter %routed_bank, "up/model.layers.{}.mlp.experts."[%layer] : view<512x1048704xi8>
+    %down_bank_key = command.parameter %routed_bank, "down/model.layers.{}.mlp.experts."[%layer] : view<512x1048704xi8>
+    %clamped_layer = scf.select %in_host, %layer, %host_start : index
+    %layer_local = index.sub %clamped_layer, %host_start : index
+    %dir_origin_i = index.mul %layer_local, %c4352i : index
+    %dir_origin = index.cast %dir_origin_i : index to offset
+    %dir_origin_abs = index.add %packet_activation_bytes, %dir_origin : offset
+    %directory = buffer.view %residual[%dir_origin_abs] : buffer -> view<4352xi8>
+    %layer_bank_off_i = index.mul %layer_local, %layer_bank_stride_i : index
+    %layer_bank_off = index.cast %layer_bank_off_i : index to offset
+    %gate_layer_origin = index.add %bank_base, %layer_bank_off : offset
+    %up_layer_origin = index.add %gate_layer_origin, %total_bank : offset
+    %down_layer_origin = index.add %up_layer_origin, %total_bank : offset
+    %bank_stride = index.constant 1048704 : index
+    %gate_bank_view = buffer.view %residual[%gate_layer_origin] : buffer -> view<[%retained]x[%bank_stride]xi8>
+    %up_bank_view = buffer.view %residual[%up_layer_origin] : buffer -> view<[%retained]x[%bank_stride]xi8>
+    %down_bank_view = buffer.view %residual[%down_layer_origin] : buffer -> view<[%retained]x[%bank_stride]xi8>
+    scf.if %in_cache {
+      %distance = index.constant 1 : index
+      kernel.launch @flash_next_cache_routes[%enabled](%distance, %directory, %epoch, %ids, %ranks, %tasks) : [i1](index, view<4352xi8>, buffer, buffer, buffer, buffer)
+      kernel.launch @flash_next_cache_fill_split[%enabled](%bank_stride, %bank_stride, %directory, %gate_bank_key, %up_bank_key, %down_bank_key, %gate_bank_view, %up_bank_view, %down_bank_view, %spill_g, %spill_u, %spill_d) : [i1](index, index, view<4352xi8>, view<512x1048704xi8>, view<512x1048704xi8>, view<512x1048704xi8>, view<[%retained]x[%bank_stride]xi8>, view<[%retained]x[%bank_stride]xi8>, view<[%retained]x[%bank_stride]xi8>, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_expert_gate_up(%epoch, %tasks, %codes2048, %scales2048, %residual, %gate_layer_origin, %residual, %up_layer_origin, %spill_g, %spill_u, %retained, %routed_hidden) : (buffer, buffer, buffer, buffer, buffer, offset, buffer, offset, buffer, buffer, index, buffer)
+      kernel.launch @qwen_coder_quantize_routes(%epoch, %routed_hidden, %route_codes, %route_scales) : (buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_expert_down(%epoch, %tasks, %route_codes, %route_scales, %residual, %down_layer_origin, %spill_d, %retained, %routed_down) : (buffer, buffer, buffer, buffer, buffer, offset, buffer, index, buffer)
+      kernel.launch @qwen_coder_experts_combine(%epoch, %routed_down, %moe_weights, %shared_out, %shared_gate_out, %branch, %directory, %pub1) : (buffer, buffer, buffer, buffer, buffer, buffer, view<4352xi8>, i32)
+    } else {
+      %record_rows = index.constant 4 : index
+      %all_slots = index.constant 512 : index
+      kernel.launch @expert_routes[%enabled](%record_rows, %epoch, %ids, %ranks, %tasks) : [i1](index, buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_expert_gate_up(%epoch, %tasks, %codes2048, %scales2048, %gate_bank_key, %o0, %up_bank_key, %o0, %spill_g, %spill_u, %all_slots, %routed_hidden) : (buffer, buffer, buffer, buffer, view<512x1048704xi8>, offset, view<512x1048704xi8>, offset, buffer, buffer, index, buffer)
+      kernel.launch @qwen_coder_quantize_routes(%epoch, %routed_hidden, %route_codes, %route_scales) : (buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_expert_down(%epoch, %tasks, %route_codes, %route_scales, %down_bank_key, %o0, %spill_d, %all_slots, %routed_down) : (buffer, buffer, buffer, buffer, view<512x1048704xi8>, offset, buffer, index, buffer)
+      kernel.launch @qwen_coder_experts_combine(%epoch, %routed_down, %moe_weights, %shared_out, %shared_gate_out, %branch, %directory, %pub0) : (buffer, buffer, buffer, buffer, buffer, buffer, view<4352xi8>, i32)
+    }
+    kernel.launch @qwen_coder_add_2048(%epoch, %residual, %branch) : (buffer, buffer, buffer)
+  }
+
+  // Final norm, output projection, and sampling.
+  %final_norm = command.parameter %parameters, "gamma/model.norm.weight" : view<2048xf32>
+  kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %residual, %final_norm, %normed) : (buffer, buffer, view<2048xf32>, buffer)
+  kernel.launch @qwen_coder_select_rows(%epoch, %normed, %selected_norm) : (buffer, buffer, buffer)
+  %lm_head = command.parameter %parameters, "lm_head.weight" : view<151936x2048xbf16>
+  kernel.launch @qwen_coder_bf16_lm_head(%epoch, %selected_norm, %lm_head, %logits) : (buffer, buffer, view<151936x2048xbf16>, buffer)
+  kernel.launch @qwen_coder_sample(%epoch, %logits, %outputs) : (buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @qwen_coder_target_resident() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %tokens: buffer, %outputs: buffer) {
+  command.launch @qwen_coder_target_placed(%parameters, %parameters, %residual, %epoch, %rows, %state, %tokens, %outputs) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

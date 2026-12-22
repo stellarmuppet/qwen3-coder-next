@@ -1,0 +1,9 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+
+global.rodata.def @qwen_coder_model_name = bytes("5177656e2f5177656e332d436f6465722d4e6578742d465038")
+
+func.def public @text_model_name_v2() -> (buffer) {
+  %name = global.load @qwen_coder_model_name : buffer
+  func.return %name : buffer
+}

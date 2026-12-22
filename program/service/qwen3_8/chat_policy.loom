@@ -1,0 +1,278 @@
+// Copyright 2026 stellarmuppet
+// SPDX-License-Identifier: Apache-2.0
+//
+// Sampling defaults/options and request policy binding, matching the
+// Qwen text-v2 state layout.
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+func.decl import("json") @members(%value: buffer) -> (buffer, i32, i64)
+func.decl import("json") @unescape(%source: buffer, %offset: i64, %length: i64, %target: buffer, %target_offset: i64) -> (i64)
+func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64) -> (i64)
+func.decl import("json") @parse_f64(%source: buffer, %offset: i64, %length: i64) -> (f64)
+
+func.def @policy_equal(%a: buffer, %b: buffer) -> (i1) {
+  %a_length = buffer.length %a
+  %b_length = buffer.length %b
+  %same_length = index.cmp eq, %a_length, %b_length : offset
+  %same = scf.if %same_length -> (i1) {
+    %c0 = index.constant 0 : offset
+    %compared = buffer.compare %a[%c0], %b[%c0], %a_length
+    %equal = scalar.constant 0 : i32
+    %matches = scalar.cmpi eq, %compared, %equal : i32
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant 0 : i1
+    scf.yield %false : i1
+  }
+  func.return %same : i1
+}
+
+func.def @policy_range(%text: buffer, %begin: i64, %length: i64) -> (buffer) {
+  %bounded_begin = scalar.assume %begin [range(%begin, 0, 9223372036854775807)] : i64
+  %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
+  %start = index.cast %bounded_begin : i64 to offset
+  %size = index.cast %bounded_length : i64 to offset
+  %c0 = index.constant 0 : offset
+  %result = buffer.alloca<private> align(1) %size : buffer
+  buffer.copy %text[%start], %result[%c0], %size
+  func.return %result : buffer
+}
+
+
+
+global.rodata.def @policy_sampling_key_name = bytes("73616d706c696e67")
+
+global.rodata.def @policy_temperature_key = bytes("74656d7065726174757265")
+
+global.rodata.def @policy_top_p_key = bytes("746f705f70")
+
+global.rodata.def @policy_top_k_key = bytes("746f705f6b")
+
+global.rodata.def @policy_seed_key = bytes("73656564")
+
+global.rodata.def @policy_tool_choice_key = bytes("746f6f6c5f63686f696365")
+
+global.rodata.def @policy_tool_choice_none = bytes("6e6f6e65")
+
+global.rodata.def @policy_sampling_error = bytes("73616d706c696e672072657175697265732074656d70657261747572653d30206f7220706f736974697665206e6f726d616c204633322c206e6f726d616c2046333220746f705f7020696e2028302c315d2c206e6f6e6e656761746976652049333220746f705f6b2c20616e64207369676e65642049363420736565643b206475706c696361746520616e6420756e6b6e6f776e2073616d706c696e672064656661756c7473206172652072656a6563746564")
+
+func.def @policy_require(%valid: i1) {
+  %condition = scalar.extui %valid : i1 to i32
+  %error = global.load @policy_sampling_error : buffer
+  func.call @require(%condition, %error) : (i32, buffer)
+  func.return
+}
+
+func.def @policy_key(%source: buffer, %begin: i64, %length: i64) -> (buffer) {
+  %c0_i64 = scalar.constant 0 : i64
+  %origin = index.constant 0 : offset
+  %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
+  %size = index.cast %bounded_length : i64 to offset
+  %storage = buffer.alloca<private> align(1) %size : buffer
+  %decoded_length = func.call @unescape(%source, %begin, %length, %storage, %c0_i64) : (buffer, i64, i64, buffer, i64) -> (i64)
+  %result = func.call @policy_range(%storage, %c0_i64, %decoded_length) : (buffer, i64, i64) -> (buffer)
+  func.return %result : buffer
+}
+
+func.def @policy_overlay(%source: buffer, %strict: i1, %configuration: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %c2_i32 = scalar.constant 2 : i32
+  %fields, %type, %count = func.call @members(%source) : (buffer) -> (buffer, i32, i64)
+  %object = scalar.cmpi eq, %type, %c2_i32 : i32
+  func.call @policy_require(%object) : (i1)
+  %bounded_count = scalar.assume %count [range(%count, 0, 2147483647)] : i64
+  %extent = index.cast %bounded_count : i64 to index
+  %records = buffer.view %fields[%origin] : buffer -> view<[%extent]x5xi64>
+  %words = buffer.view %configuration[%origin] : buffer -> view<6xi32>
+  %floats = buffer.view %configuration[%origin] : buffer -> view<6xf32>
+  %seed_origin = index.constant 16 : offset
+  %seed_view = buffer.view %configuration[%seed_origin] : buffer -> view<1xi64>
+  %temperature_key = global.load @policy_temperature_key : buffer
+  %p_key = global.load @policy_top_p_key : buffer
+  %k_key = global.load @policy_top_k_key : buffer
+  %seed_key = global.load @policy_seed_key : buffer
+  %choice_key = global.load @policy_tool_choice_key : buffer
+  %false = scalar.constant false : i1
+  %request = scalar.cmpi eq, %strict, %false : i1
+  %seen = scf.for %i = [%c0 to %extent step %c1](%seen = %zero32 : i32) -> (i32) {
+    %key_begin = view.load %records[%i, 0] : view<[%extent]x5xi64> -> i64
+    %key_length = view.load %records[%i, 1] : view<[%extent]x5xi64> -> i64
+    %key = func.call @policy_key(%source, %key_begin, %key_length) : (buffer, i64, i64) -> (buffer)
+    %is_temperature = func.call @policy_equal(%key, %temperature_key) : (buffer, buffer) -> (i1)
+    %is_p = func.call @policy_equal(%key, %p_key) : (buffer, buffer) -> (i1)
+    %is_k = func.call @policy_equal(%key, %k_key) : (buffer, buffer) -> (i1)
+    %is_seed = func.call @policy_equal(%key, %seed_key) : (buffer, buffer) -> (i1)
+    %matches_choice = func.call @policy_equal(%key, %choice_key) : (buffer, buffer) -> (i1)
+    %is_choice = scalar.andi %matches_choice, %request : i1
+    %tbit = scalar.extui %is_temperature : i1 to i32
+    %pbit = scf.select %is_p, %c2_i32, %zero32 : i32
+    %c4_i32 = scalar.constant 4 : i32
+    %c8_i32 = scalar.constant 8 : i32
+    %kbit = scf.select %is_k, %c4_i32, %zero32 : i32
+    %sbit = scf.select %is_seed, %c8_i32, %zero32 : i32
+    %c16_i32 = scalar.constant 16 : i32
+    %choice_bit = scf.select %is_choice, %c16_i32, %zero32 : i32
+    %a = scalar.ori %tbit, %pbit : i32
+    %b = scalar.ori %kbit, %sbit : i32
+    %sampling_bits = scalar.ori %a, %b : i32
+    %bit = scalar.ori %sampling_bits, %choice_bit : i32
+    %known = scalar.cmpi ne, %bit, %zero32 : i32
+    %duplicate = scalar.andi %seen, %bit : i32
+    %unique = scalar.cmpi eq, %duplicate, %zero32 : i32
+    %allowed = scalar.ori %known, %request : i1
+    %valid = scalar.andi %allowed, %unique : i1
+    func.call @policy_require(%valid) : (i1)
+    // Nullable client controls inherit the prepared defaults. Deployment
+    // options remain strict, and null still participates in duplicate checks.
+    %value_type = view.load %records[%i, 4] : view<[%extent]x5xi64> -> i64
+    %null_type = scalar.constant 6 : i64
+    %is_null = scalar.cmpi eq, %value_type, %null_type : i64
+    %omitted = scalar.andi %request, %is_null : i1
+    %present = scalar.cmpi eq, %omitted, %false : i1
+    %apply = scalar.andi %known, %present : i1
+    scf.if %apply {
+      %value_begin = view.load %records[%i, 2] : view<[%extent]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%extent]x5xi64> -> i64
+      scf.if %is_choice {
+        // Only the string "none" suppresses the tool token. Other choices are
+        // not permission checks on generated names or arguments.
+        %string = scalar.cmpi eq, %value_type, %zero64 : i64
+        %disabled = scf.if %string -> (i1) {
+          %value = func.call @policy_key(%source, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
+          %none = global.load @policy_tool_choice_none : buffer
+          %matches = func.call @policy_equal(%value, %none) : (buffer, buffer) -> (i1)
+          scf.yield %matches : i1
+        } else {
+          scf.yield %false : i1
+        }
+        %flags = view.load %words[3] : view<6xi32> -> i32
+        %choice_flag = scf.select %disabled, %c2_i32, %zero32 : i32
+        %updated = scalar.ori %flags, %choice_flag : i32
+        view.store %updated, %words[3] : i32, view<6xi32>
+      } else {
+        %number = scalar.cmpi eq, %value_type, %one64 : i64
+        func.call @policy_require(%number) : (i1)
+        %floating = scalar.ori %is_temperature, %is_p : i1
+        scf.if %floating {
+          %value = func.call @parse_f64(%source, %value_begin, %value_length) : (buffer, i64, i64) -> (f64)
+          %c0_f64 = scalar.constant 0.0 : f64
+          %c1_f64 = scalar.constant 1.0 : f64
+          %largest = scalar.constant 3.4028234663852886e+38 : f64
+          %smallest = scalar.constant 1.1754943508222875e-38 : f64
+          %zero_value = scalar.cmpf oeq, %value, %c0_f64 : f64
+          %normal = scalar.cmpf oge, %value, %smallest : f64
+          %finite = scalar.cmpf ole, %value, %largest : f64
+          %nonnegative = scalar.ori %zero_value, %normal : i1
+          %valid_temperature = scalar.andi %nonnegative, %finite : i1
+          %probability = scalar.cmpf ole, %value, %c1_f64 : f64
+          %valid_p = scalar.andi %normal, %probability : i1
+          %valid = scf.select %is_temperature, %valid_temperature, %valid_p : i1
+          func.call @policy_require(%valid) : (i1)
+          %value32 = scalar.fptrunc %value : f64 to f32
+          %slot = scf.select %is_temperature, %c0, %c1 : index
+          view.store %value32, %floats[%slot] : f32, view<6xf32>
+        } else {
+          %value = func.call @parse_i64(%source, %value_begin, %value_length) : (buffer, i64, i64) -> (i64)
+          scf.if %is_seed {
+            view.store %value, %seed_view[0] : i64, view<1xi64>
+            %flags = view.load %words[3] : view<6xi32> -> i32
+            %explicit_seed = scalar.ori %flags, %one32 : i32
+            view.store %explicit_seed, %words[3] : i32, view<6xi32>
+          } else {
+            %limit = scalar.constant 2147483647 : i64
+            %valid = scalar.cmpi ule, %value, %limit : i64
+            func.call @policy_require(%valid) : (i1)
+            %value32 = scalar.trunci %value : i64 to i32
+            view.store %value32, %words[2] : i32, view<6xi32>
+          }
+        }
+      }
+    }
+    %next = scalar.ori %seen, %bit : i32
+    scf.yield %next : i32
+  }
+  func.return
+}
+
+// Source-private request packet: F32 temperature/top-p, I32 top-k/flags, and
+// I64 seed. Flag bit 0 records an explicit seed; bit 1 forbids tool calls.
+// Native serving code only retains and transports the bytes.
+func.def public @text_request_defaults_v2(%options: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 24 : offset
+  %configuration = buffer.alloca<private> align(8) %bytes : buffer
+  %zero32 = scalar.constant 0 : i32
+  buffer.fill %zero32, %configuration[%origin], %bytes : i32
+  %floats = buffer.view %configuration[%origin] : buffer -> view<6xf32>
+  %c1_f32 = scalar.constant 1.0 : f32
+  view.store %c1_f32, %floats[1] : f32, view<6xf32>
+  %fields, %type, %count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %object_type = scalar.constant 2 : i32
+  %object = scalar.cmpi eq, %type, %object_type : i32
+  func.call @policy_require(%object) : (i1)
+  %bounded_count = scalar.assume %count [range(%count, 0, 2147483647)] : i64
+  %extent = index.cast %bounded_count : i64 to index
+  %records = buffer.view %fields[%origin] : buffer -> view<[%extent]x5xi64>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %sampling = global.load @policy_sampling_key_name : buffer
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %seen = scf.for %i = [%c0 to %extent step %c1](%seen = %false : i1) -> (i1) {
+    %begin = view.load %records[%i, 0] : view<[%extent]x5xi64> -> i64
+    %length = view.load %records[%i, 1] : view<[%extent]x5xi64> -> i64
+    %key = func.call @policy_key(%options, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    %is_sampling = func.call @policy_equal(%key, %sampling) : (buffer, buffer) -> (i1)
+    func.call @policy_require(%is_sampling) : (i1)
+    scf.if %is_sampling {
+      %unique = scalar.cmpi eq, %seen, %false : i1
+      func.call @policy_require(%unique) : (i1)
+      %value_begin = view.load %records[%i, 2] : view<[%extent]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%extent]x5xi64> -> i64
+      %value = func.call @policy_range(%options, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
+      func.call @policy_overlay(%value, %true, %configuration) : (buffer, i1, buffer)
+    }
+    %next = scalar.ori %seen, %is_sampling : i1
+    scf.yield %next : i1
+  }
+  func.return %configuration : buffer
+}
+
+func.def public @text_request_options_v2(%defaults: buffer, %request: buffer, %nonce: i64) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 24 : offset
+  %configuration = buffer.alloca<private> align(8) %bytes : buffer
+  buffer.copy %defaults[%origin], %configuration[%origin], %bytes
+  %false = scalar.constant false : i1
+  func.call @policy_overlay(%request, %false, %configuration) : (buffer, i1, buffer)
+  %words = buffer.view %configuration[%origin] : buffer -> view<6xi32>
+  %flag = view.load %words[3] : view<6xi32> -> i32
+  %c1_i32 = scalar.constant 1 : i32
+  %explicit_seed = scalar.andi %flag, %c1_i32 : i32
+  %c0_i32 = scalar.constant 0 : i32
+  %implicit_seed = scalar.cmpi eq, %explicit_seed, %c0_i32 : i32
+  scf.if %implicit_seed {
+    %seed_origin = index.constant 16 : offset
+    %seed = buffer.view %configuration[%seed_origin] : buffer -> view<1xi64>
+    view.store %nonce, %seed[0] : i64, view<1xi64>
+  }
+  func.return %configuration : buffer
+}
+
+func.def public @text_bind_request_v2(%state: buffer, %row: i32, %options: buffer) {
+  %table = index.constant 40 : offset
+  %stride = index.constant 24 : offset
+  %bounded_row = scalar.assume %row [range(%row, 0, 2147483647)] : i32
+  %row_value = index.cast %bounded_row : i32 to index
+  %row_offset = index.scale %row_value, %stride : index, offset -> offset
+  %target = index.add %table, %row_offset : offset
+  %origin = index.constant 0 : offset
+  buffer.copy %options[%origin], %state[%target], %stride
+  func.return
+}
