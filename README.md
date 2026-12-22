@@ -1,55 +1,111 @@
-# Qwen3-Coder-Next-FP8 for Loom
+# Qwen3-Coder-Next-FP8 in Loom
 
-A source-defined Loom package for `Qwen/Qwen3-Coder-Next-FP8`, a 48-layer
-hybrid model: 36 Gated DeltaNet layers and 12 gated GQA full-attention layers,
-with 512 routed experts (top-10) plus one shared expert per layer.
+A source-defined [Loom](https://github.com/ROCm/hrx-system/tree/main/loom)
+package for [Qwen3-Coder-Next-FP8](https://huggingface.co/Qwen/Qwen3-Coder-Next-FP8),
+ported to run locally on an [AMD Radeon Pro W7900](https://www.amd.com/en/products/professional-graphics/radeon-pro-w7900.html)
+without a PyTorch/ROCm serving stack in the middle. It's a 48-layer hybrid
+model — 36 Gated DeltaNet layers and 12 gated GQA full-attention layers — with
+512 routed experts (top-10) plus a shared expert, keeping the checkpoint's
+native FP8 weights and running the whole text pipeline through Loom.
 
-The package implements the published FP8 checkpoint directly:
+## What it's built on
+
+This package is a Loom program, not a Python wrapper. The heavy lifting comes
+from the [hrx-system](https://github.com/ROCm/hrx-system) stack:
+
+- **[Loom](https://github.com/ROCm/hrx-system/tree/main/loom)** — the language,
+  compiler, runtime, and `loom-serve` inference server used here. Its compiler
+  and services emit/load native AMD device code through
+  [libamdf](https://github.com/ROCm/hrx-system/tree/main/libamdf), with no ROCm
+  SDK dependency required at runtime.
+- **[Loom manual](https://rocm.github.io/hrx-system/loom/)** — installation,
+  serving, model-card, and authoring docs, linked from the
+  [hrx-system README](https://github.com/ROCm/hrx-system). Start there if you
+  want to understand the platform or adapt this package.
+- **[loom-fun](https://github.com/loom-fun)** — the community side of Loom:
+  [loom-dev](https://loom-fun.github.io/loom-dev/) for running/troubleshooting
+  models, [loom-skills](https://github.com/loom-fun/loom-skills) for agent
+  authoring skills, and [loom-fun models](https://huggingface.co/loom-fun) on
+  Hugging Face.
+- **[hrx-loom-library](https://github.com/ROCm/hrx-loom-library)** — the
+  reusable Loom model/kernel library this port borrows patterns and adapted
+  motifs from. See [`NOTICE`](NOTICE) for exact provenance and attribution.
+
+## What's in the box
 
 - E4M3FN 128×128 block-scaled weights for dense projections, shared experts,
-  and routed experts.
+  and routed experts — straight from the checkpoint.
 - Dynamic per-token, 128-input-block E4M3 activation quantization with F32
-  block scales, matching the block-W8A8 reference.
-- The routed expert bank bound in device-visible host RAM with
-  `prepare.host_parameter`; dense weights stay resident on the device.
+  block scales, matching the native block-W8A8 contract.
+- All 48 routed-expert layers bound in device-visible host RAM with Loom's
+  `prepare.host_parameter`, plus a per-layer device expert cache
+  (`retained = 256`) and transient spill slots; dense/shared/embedding/head
+  weights stay resident on the GPU.
+- GQA-coalesced tiled paged attention with FlashDecoding-style split-K decode,
+  online softmax, and a block-scaled INT8 KV cache (32-channel blocks, BF16
+  scales, packed 1088-byte rows).
+- Token-grouped dense FP8 prefill and rows-8 shared-route routed-expert
+  records, with scalar fast paths so decode stays fast. More details and
+  benchmarks are in [`docs/porting-notes.md`](docs/porting-notes.md).
+- Native BF16 router weights (no widening/requantization), fused RMSNorm +
+  quantization / SwiGLU + quantization epilogues, and concurrent shared/routed
+  expert branches.
 - The full Qwen3-Coder non-thinking chat template with XML tool calls.
 - Native Loom text service v2 (`text_*_v2`) contracts for retained sessions,
-  paged KV cache, and packed epochs.
+  paged KV cache, packed epochs, and sampling.
 
-No checkpoint or weight files are committed to this repository. Parameter
-paths in `model.json` refer to the original Hugging Face snapshot through its
-origin descriptors; `loom-fetch` materializes a relocatable local card.
+No checkpoint or weight files are committed here. The portable card in
+[`model.json`](model.json) points at the original Hugging Face snapshot by
+origin descriptors; `loom-fetch` (or `loom-serve` on first load) materializes a
+relocatable local card with the weights next to it.
 
-## Layout
+## How it's laid out
 
-```
+```text
 model.json                       portable model card
-program/                         package source programs
+program/                         source programs
   model/                         Qwen3-Coder-Next model providers
+    linear.loom                  dense FP8, BF16, quantization, normalization
+    attention.loom               paged GQA + block-scaled INT8 KV kernels
+    experts.loom                 routed expert gate/up/down + combine
+    expert_storage.loom          expert extent/layout and records config
+    head.loom                    output selection + sampling
   service/                       shared text service v2 plumbing
-motif/                           linear, tensor, and sequence motifs
-docs/                            design and bring-up notes
+    qwen_sparse/                 decode graph, GDN, attention prep, routing,
+                                 expert cache, work/pages, storage prep
+motif/                           shared tensor/sequence motifs
+docs/porting-notes.md            numerical contract, kernel design, validation
 test/                            smoke and boundary checks
   loom/                          Loom check.case kernel unit tests
-  run_loom_unit.py               builds libraries and runs loom/ checks
-  prefill_boundary.py            live-server exact-capacity regression
+  run_loom_unit.py               builds libraries + runs test/loom checks
+  prefill_boundary.py            live-server prefill-capacity regression
   smoke_chat.py                  live-server chat/tool smoke checks
 ```
 
 ## Requirements
 
-- Loom SDK / `loom-serve` built from `hrx-system` `ca2bea57ff` or newer
-  (text service v2 ABI).
-- A checkpoint copy fetched from `Qwen/Qwen3-Coder-Next-FP8`
-  revision `da6e2ed27304dd39abadd9c82ef50e8de67bdd4c`.
-- A compute device supported by the source programs. The initial target is the
-  primary AMD Radeon PRO W7900 (`amdgpu://1` on the Loom development host).
+- A Loom SDK / `loom-serve` built from
+  [hrx-system](https://github.com/ROCm/hrx-system) `ca2bea57ff` or newer (text
+  service v2 ABI).
+- A checkpoint copy of
+  [Qwen/Qwen3-Coder-Next-FP8](https://huggingface.co/Qwen/Qwen3-Coder-Next-FP8)
+  at revision `da6e2ed27304dd39abadd9c82ef50e8de67bdd4c`.
+- A Loom-supported compute device. The reference target is an AMD Radeon Pro
+  W7900 (`amdgpu://1` on the development host), or another Loom AMD GPU target
+  with enough host-visible memory for the expert bank.
+- For the full 48-layer `fp8-paged` variant, matching kernel GTT and TTM limits:
+  the dev host runs `amdgpu.gttsize=92160 ttm.pages_limit=23592960` (both
+  90 GiB), because the 48-layer routed-expert host bank is `72.01 GiB`. If you
+  only have the default ~62.5 GiB GTT/TTM limit, use the fallback
+  `host_layers = 40` with a smaller `retained` quota (for example 128 or 192);
+  see [`docs/porting-notes.md`](docs/porting-notes.md).
 
-## Serving
+## Serving it
+
+From the package directory, with checkpoint files or symlinks in place:
 
 ```sh
-# In the package directory, after placing local checkpoint links/files.
-/home/stella/workspace/venvs/hrx-serve/bin/loom-serve \
+loom-serve \
   --device=amdgpu://1 \
   --pool_backing=elastic \
   --memory_bytes=44gib \
@@ -58,27 +114,27 @@ test/                            smoke and boundary checks
   --listen=127.0.0.1:18080
 ```
 
-The first inference request materializes the checkpoint, including reading the
-host-paged routed-expert banks from the checkpoint path. On the development
-host the package symlinks point at a verified local copy under
-`/home/stella/workspace/checkpoints/huggingface/Qwen/Qwen3-Coder-Next-FP8/da6e2ed27304dd39abadd9c82ef50e8de67bdd4c/`
-(ignored by git); the cold copy on the SATA `/archive` SSD is the durable
-origin. Cold warmup takes roughly 1-2 minutes; the server is idle once warmup
-completes.
+On the dev box the binary lives under the workspace venv
+(`/home/stella/workspace/venvs/hrx-serve/bin/loom-serve`). The first inference
+request materializes the checkpoint, including reading the host-paged
+routed-expert banks; cold warmup takes roughly 1–2 minutes, then the server
+idles near zero until the next request. In the development workspace the
+checkpoint symlinks point at a verified local copy under `checkpoints/`, with
+the read-only copy on the SATA `/archive` SSD as the durable origin (git-ignored
+here).
 
-The `fp8-paged` variant in `model.json` sets
-`qwen_coder.experts.host_layers = 48` and `qwen_coder.experts.retained = 256`.
-All 48 routed-expert layers occupy `77,318,848,512` bytes (`72.01 GiB`) in
-device-visible host RAM; dense/shared/embedding/head weights stay in the device
-binding, and the device retains up to 256 experts per layer (`~36.0 GiB`).
+The `paged-chat` preset in [`model.json`](model.json) runs `rows = 8`,
+`context_capacity = 8192`, `prefill_capacity = 384`, `max_tokens = 2048`, and
+`max_sessions = 8`. The `fp8-paged` variant sets
+`qwen_coder.experts.host_layers = 48` and `qwen_coder.experts.retained = 256`:
 
-KFD also accounts host GTT allocations against the TTM page limit, so the
-kernel needs a matching TTM limit as well as a GTT limit. The development host
-uses `amdgpu.gttsize=92160 ttm.pages_limit=23592960` on the kernel command line
-(both 90 GiB). With the default W7900 GTT/TTM limit of `62.57 GiB` the full
-48-layer host bank does not fit; a fallback card can use
-`host_layers = 40` with a smaller `retained` quota and the remaining layers
-device-resident.
+- host binding (`%cold`): 48 layers × 3 projections × 512 experts =
+  `77,318,848,512` bytes (`72.01 GiB`) in device-visible host RAM;
+- device binding (`%parameters`): dense/shared/embedding/head weights,
+  `3,147,730,944` reserved bytes, with no device-resident routed layers;
+- device expert cache: 48 layers × 256 retained experts × 3 projections,
+  ~`36.0 GiB` in the residual arena (prepacked E4M3 codes + BF16 scales copied
+  verbatim; no per-token repack).
 
 ## Validation
 
@@ -89,12 +145,42 @@ python3 test/smoke_chat.py --url http://127.0.0.1:18080
 python3 test/prefill_boundary.py --url http://127.0.0.1:18080
 ```
 
-The kernel checks build their own bytecode libraries under the git-ignored
+The kernel checks build bytecode libraries under the git-ignored
 `scratch/loom-test/` directory and run one GPU process at a time:
 
 ```sh
 python3 test/run_loom_unit.py --device=amdgpu://1
 ```
 
-See `docs/porting-notes.md` for the verified numerical contract, hardware
-limits, regression history, and validation record.
+The current suite is 55 `check.case` checks covering the numerical paths,
+layout/storage guards, block-scaled INT8 KV preparation/differential attention,
+token-grouped FP8 prefill, live-8 shared-route expert math/cache routing, and
+more. Access-sanitized runs pass for the changed suites. The live regression
+suite also checks prompts at 383/384/385/400/500 tokens plus post-request chat
+health. Full validation records, kernel-level benchmark numbers, and the
+numerical contract live in [`docs/porting-notes.md`](docs/porting-notes.md).
+
+## Known limits / gotchas
+
+- **GTT + TTM are both required** for the full 48-layer host bank;
+  `amdgpu.gttsize` alone doesn't satisfy KFD's TTM accounting check.
+- **Warmup is disk-bound** if the checkpoint is only on the SATA archive;
+  symlinking a verified local NVMe copy (as on the dev host) makes restarts
+  much faster.
+- **Prefill granularity is 384 tokens** in the `paged-chat` preset, so longer
+  prompts are processed in chunks; the boundary test exists specifically to
+  catch regressions around that edge.
+- **The KV cache is intentionally block-scaled INT8** (32-channel blocks, BF16
+  scales) rather than BF16: the BF16 kernels remain in-tree as unit-test
+  references, while serving uses the quantized path validated against them.
+- **Weights are not in this repo.** Fetch from Hugging Face and keep your
+  checkpoint path outside git; see [`model.json`](model.json) and
+  [`NOTICE`](NOTICE).
+
+## Attribution and license
+
+This is an independently owned Loom model package; the weights are distributed
+by the Qwen team under Apache-2.0. Source files adapted from
+[hrx-loom-library](https://github.com/ROCm/hrx-loom-library) retain their
+upstream headers; see [`NOTICE`](NOTICE) and [`LICENSE`](LICENSE) for the full
+attribution and Apache-2.0/LLVM license terms.
