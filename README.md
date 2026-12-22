@@ -230,6 +230,14 @@ numerical contract live in [`docs/porting-notes.md`](docs/porting-notes.md).
   checkpoint path outside git; see [`model.json`](model.json) and
   [`NOTICE`](NOTICE).
 
+## Generated with
+
+The port, tuning, validation runs, benchmark sweep, and documentation in this
+session were generated with **DeepSeek V4.1 Flash 1214**
+(`deepseek/deepseek-v4.1-flash-1214`) through
+[OpenRouter](https://openrouter.ai/). For the record, the OpenRouter dashboard
+reports the token cost of this session as **$4.88**.
+
 ## Attribution and license
 
 This is an independently owned Loom model package; the weights are distributed
