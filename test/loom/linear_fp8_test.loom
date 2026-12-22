@@ -2,10 +2,89 @@
 // unit codes and scales sum exactly to the input width in BF16.
 
 kernel.decl @qwen_coder_fp8_in_proj_qkvz(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+
 kernel.decl @qwen_coder_fp8_linear_4096_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+
 kernel.decl @qwen_coder_fp8_attn_q(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+
 kernel.decl @qwen_coder_fp8_linear_2048_512(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+
 kernel.decl @qwen_coder_fp8_linear_512_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+
+// Seed seven live token rows with per-token scale factors; all other rows stay
+// zero. Codes and weights are all E4M3 1.0 (raw byte 56), so each output is
+// 128 * blocks * scale.
+kernel.def @setup_grouped_scales4() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%scales: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c7 = index.constant 7 : index
+  %c4 = index.constant 4 : index
+  %quarter = scalar.constant 0.25 : f32
+  %one = scalar.constant 1.0 : f32
+  %view = buffer.view %scales[%origin] : buffer -> view<384x4xf32>
+  scf.for %tok = [%c0 to %c7 step %c1] {
+    %tok_plus = index.add %tok, %c1 : index
+    %tok_word = index.cast %tok_plus : index to i32
+    %tok_f = scalar.sitofp %tok_word : i32 to f32
+    %scale = scalar.mulf %tok_f, %quarter : f32
+    scf.for %blk = [%c0 to %c4 step %c1] {
+      view.store %scale, %view[%tok, %blk] : f32, view<384x4xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def @setup_grouped_scales16() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%scales: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c7 = index.constant 7 : index
+  %c16 = index.constant 16 : index
+  %quarter = scalar.constant 0.25 : f32
+  %one = scalar.constant 1.0 : f32
+  %view = buffer.view %scales[%origin] : buffer -> view<384x16xf32>
+  scf.for %tok = [%c0 to %c7 step %c1] {
+    %tok_plus = index.add %tok, %c1 : index
+    %tok_word = index.cast %tok_plus : index to i32
+    %tok_f = scalar.sitofp %tok_word : i32 to f32
+    %scale = scalar.mulf %tok_f, %quarter : f32
+    scf.for %blk = [%c0 to %c16 step %c1] {
+      view.store %scale, %view[%tok, %blk] : f32, view<384x16xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def @setup_grouped_scales32() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%scales: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c7 = index.constant 7 : index
+  %c32 = index.constant 32 : index
+  %quarter = scalar.constant 0.25 : f32
+  %one = scalar.constant 1.0 : f32
+  %view = buffer.view %scales[%origin] : buffer -> view<384x32xf32>
+  scf.for %tok = [%c0 to %c7 step %c1] {
+    %tok_plus = index.add %tok, %c1 : index
+    %tok_word = index.cast %tok_plus : index to i32
+    %tok_f = scalar.sitofp %tok_word : i32 to f32
+    %scale = scalar.mulf %tok_f, %quarter : f32
+    scf.for %blk = [%c0 to %c32 step %c1] {
+      view.store %scale, %view[%tok, %blk] : f32, view<384x32xf32>
+    }
+  }
+  kernel.return
+}
 
 check.case public @fp8_in_proj_qkvz_numeric {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
@@ -99,5 +178,195 @@ check.case public @fp8_linear_512_2048_numeric {
   %expected_next = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
   check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x2048xbf16>
   check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x2048xbf16>
+  check.return
+}
+
+check.case public @fp8_in_proj_qkvz_grouped_tokens_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(7) : index
+  %epoch = check.generate.fill value(7) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(0.0) : tensor<384x16xf32>
+  kernel.launch @setup_grouped_scales16(%xscales) : (tensor<384x16xf32>)
+  %weight = check.generate.fill value(56) : tensor<12288x2048xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<96x16xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x12288xbf16>
+  kernel.launch @qwen_coder_fp8_in_proj_qkvz[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<12288x2048xi8>, tensor<96x16xbf16>, tensor<384x12288xbf16>)
+  %row0 = check.tensor.view %out offset(0) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect0 = check.generate.fill value(512.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row0) expected(%expect0) : tensor<1x12288xbf16>
+  %row1 = check.tensor.view %out offset(24576) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect1 = check.generate.fill value(1024.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row1) expected(%expect1) : tensor<1x12288xbf16>
+  %row2 = check.tensor.view %out offset(49152) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect2 = check.generate.fill value(1536.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row2) expected(%expect2) : tensor<1x12288xbf16>
+  %row3 = check.tensor.view %out offset(73728) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect3 = check.generate.fill value(2048.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row3) expected(%expect3) : tensor<1x12288xbf16>
+  %row4 = check.tensor.view %out offset(98304) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect4 = check.generate.fill value(2560.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row4) expected(%expect4) : tensor<1x12288xbf16>
+  %row5 = check.tensor.view %out offset(122880) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect5 = check.generate.fill value(3072.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row5) expected(%expect5) : tensor<1x12288xbf16>
+  %row6 = check.tensor.view %out offset(147456) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect6 = check.generate.fill value(3584.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%row6) expected(%expect6) : tensor<1x12288xbf16>
+  %guard = check.tensor.view %out offset(172032) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expect_guard = check.generate.fill value(-17.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%guard) expected(%expect_guard) : tensor<1x12288xbf16>
+  check.return
+}
+
+check.case public @fp8_linear_4096_2048_grouped_tokens_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(7) : index
+  %epoch = check.generate.fill value(7) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x4096xi8>
+  %xscales = check.generate.fill value(0.0) : tensor<384x32xf32>
+  kernel.launch @setup_grouped_scales32(%xscales) : (tensor<384x32xf32>)
+  %weight = check.generate.fill value(56) : tensor<2048x4096xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<16x32xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x2048xbf16>
+  kernel.launch @qwen_coder_fp8_linear_4096_2048[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x4096xi8>, tensor<384x32xf32>, tensor<2048x4096xi8>, tensor<16x32xbf16>, tensor<384x2048xbf16>)
+  %row0 = check.tensor.view %out offset(0) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect0 = check.generate.fill value(1024.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row0) expected(%expect0) : tensor<1x2048xbf16>
+  %row1 = check.tensor.view %out offset(4096) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect1 = check.generate.fill value(2048.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row1) expected(%expect1) : tensor<1x2048xbf16>
+  %row2 = check.tensor.view %out offset(8192) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect2 = check.generate.fill value(3072.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row2) expected(%expect2) : tensor<1x2048xbf16>
+  %row3 = check.tensor.view %out offset(12288) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect3 = check.generate.fill value(4096.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row3) expected(%expect3) : tensor<1x2048xbf16>
+  %row4 = check.tensor.view %out offset(16384) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect4 = check.generate.fill value(5120.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row4) expected(%expect4) : tensor<1x2048xbf16>
+  %row5 = check.tensor.view %out offset(20480) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect5 = check.generate.fill value(6144.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row5) expected(%expect5) : tensor<1x2048xbf16>
+  %row6 = check.tensor.view %out offset(24576) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect6 = check.generate.fill value(7168.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row6) expected(%expect6) : tensor<1x2048xbf16>
+  %guard = check.tensor.view %out offset(28672) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect_guard = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%guard) expected(%expect_guard) : tensor<1x2048xbf16>
+  check.return
+}
+
+check.case public @fp8_attn_q_grouped_tokens_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(7) : index
+  %epoch = check.generate.fill value(7) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(0.0) : tensor<384x16xf32>
+  kernel.launch @setup_grouped_scales16(%xscales) : (tensor<384x16xf32>)
+  %weight = check.generate.fill value(56) : tensor<8192x2048xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<64x16xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x8192xbf16>
+  kernel.launch @qwen_coder_fp8_attn_q[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<8192x2048xi8>, tensor<64x16xbf16>, tensor<384x8192xbf16>)
+  %row0 = check.tensor.view %out offset(0) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect0 = check.generate.fill value(512.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row0) expected(%expect0) : tensor<1x8192xbf16>
+  %row1 = check.tensor.view %out offset(16384) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect1 = check.generate.fill value(1024.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row1) expected(%expect1) : tensor<1x8192xbf16>
+  %row2 = check.tensor.view %out offset(32768) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect2 = check.generate.fill value(1536.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row2) expected(%expect2) : tensor<1x8192xbf16>
+  %row3 = check.tensor.view %out offset(49152) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect3 = check.generate.fill value(2048.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row3) expected(%expect3) : tensor<1x8192xbf16>
+  %row4 = check.tensor.view %out offset(65536) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect4 = check.generate.fill value(2560.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row4) expected(%expect4) : tensor<1x8192xbf16>
+  %row5 = check.tensor.view %out offset(81920) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect5 = check.generate.fill value(3072.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row5) expected(%expect5) : tensor<1x8192xbf16>
+  %row6 = check.tensor.view %out offset(98304) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect6 = check.generate.fill value(3584.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%row6) expected(%expect6) : tensor<1x8192xbf16>
+  %guard = check.tensor.view %out offset(114688) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expect_guard = check.generate.fill value(-17.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%guard) expected(%expect_guard) : tensor<1x8192xbf16>
+  check.return
+}
+
+check.case public @fp8_linear_2048_512_grouped_tokens_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(7) : index
+  %epoch = check.generate.fill value(7) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(0.0) : tensor<384x16xf32>
+  kernel.launch @setup_grouped_scales16(%xscales) : (tensor<384x16xf32>)
+  %weight = check.generate.fill value(56) : tensor<512x2048xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<4x16xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x512xbf16>
+  kernel.launch @qwen_coder_fp8_linear_2048_512[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<512x2048xi8>, tensor<4x16xbf16>, tensor<384x512xbf16>)
+  %row0 = check.tensor.view %out offset(0) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect0 = check.generate.fill value(512.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row0) expected(%expect0) : tensor<1x512xbf16>
+  %row1 = check.tensor.view %out offset(1024) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect1 = check.generate.fill value(1024.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row1) expected(%expect1) : tensor<1x512xbf16>
+  %row2 = check.tensor.view %out offset(2048) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect2 = check.generate.fill value(1536.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row2) expected(%expect2) : tensor<1x512xbf16>
+  %row3 = check.tensor.view %out offset(3072) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect3 = check.generate.fill value(2048.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row3) expected(%expect3) : tensor<1x512xbf16>
+  %row4 = check.tensor.view %out offset(4096) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect4 = check.generate.fill value(2560.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row4) expected(%expect4) : tensor<1x512xbf16>
+  %row5 = check.tensor.view %out offset(5120) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect5 = check.generate.fill value(3072.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row5) expected(%expect5) : tensor<1x512xbf16>
+  %row6 = check.tensor.view %out offset(6144) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect6 = check.generate.fill value(3584.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%row6) expected(%expect6) : tensor<1x512xbf16>
+  %guard = check.tensor.view %out offset(7168) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expect_guard = check.generate.fill value(-17.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%guard) expected(%expect_guard) : tensor<1x512xbf16>
+  check.return
+}
+
+check.case public @fp8_linear_512_2048_grouped_tokens_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(7) : index
+  %epoch = check.generate.fill value(7) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x512xi8>
+  %xscales = check.generate.fill value(0.0) : tensor<384x4xf32>
+  kernel.launch @setup_grouped_scales4(%xscales) : (tensor<384x4xf32>)
+  %weight = check.generate.fill value(56) : tensor<2048x512xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<16x4xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x2048xbf16>
+  kernel.launch @qwen_coder_fp8_linear_512_2048[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x512xi8>, tensor<384x4xf32>, tensor<2048x512xi8>, tensor<16x4xbf16>, tensor<384x2048xbf16>)
+  %row0 = check.tensor.view %out offset(0) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect0 = check.generate.fill value(128.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row0) expected(%expect0) : tensor<1x2048xbf16>
+  %row1 = check.tensor.view %out offset(4096) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect1 = check.generate.fill value(256.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row1) expected(%expect1) : tensor<1x2048xbf16>
+  %row2 = check.tensor.view %out offset(8192) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect2 = check.generate.fill value(384.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row2) expected(%expect2) : tensor<1x2048xbf16>
+  %row3 = check.tensor.view %out offset(12288) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect3 = check.generate.fill value(512.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row3) expected(%expect3) : tensor<1x2048xbf16>
+  %row4 = check.tensor.view %out offset(16384) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect4 = check.generate.fill value(640.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row4) expected(%expect4) : tensor<1x2048xbf16>
+  %row5 = check.tensor.view %out offset(20480) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect5 = check.generate.fill value(768.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row5) expected(%expect5) : tensor<1x2048xbf16>
+  %row6 = check.tensor.view %out offset(24576) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect6 = check.generate.fill value(896.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%row6) expected(%expect6) : tensor<1x2048xbf16>
+  %guard = check.tensor.view %out offset(28672) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expect_guard = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%guard) expected(%expect_guard) : tensor<1x2048xbf16>
   check.return
 }

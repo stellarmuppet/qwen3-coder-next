@@ -2,6 +2,7 @@
 // after hoisting the subgroup reduction out of the K-block loop.
 
 kernel.decl @qwen_coder_expert_gate_up(%work_count: index) launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer)
+
 kernel.decl @qwen_coder_expert_down(%work_count: index) launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer)
 
 kernel.def @setup_expert_numeric() {
@@ -12,19 +13,23 @@ kernel.def @setup_expert_numeric() {
   %c4 = index.constant 4 : offset
   %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
   %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
-  %record = buffer.view %tasks[%c4] : buffer -> view<6xi32>
+  %record = buffer.view %tasks[%c4] : buffer -> view<10xi32>
   %c1 = scalar.constant 1 : i32
   %c0 = scalar.constant 0 : i32
   view.store %c1, %header[0] : i32, view<3xi32>
   view.store %c1, %header[1] : i32, view<3xi32>
   view.store %c1, %header[2] : i32, view<3xi32>
   view.store %c1, %task_header[0] : i32, view<1xi32>
-  view.store %c0, %record[0] : i32, view<6xi32>
-  view.store %c1, %record[1] : i32, view<6xi32>
-  view.store %c0, %record[2] : i32, view<6xi32>
-  view.store %c0, %record[3] : i32, view<6xi32>
-  view.store %c0, %record[4] : i32, view<6xi32>
-  view.store %c0, %record[5] : i32, view<6xi32>
+  view.store %c0, %record[0] : i32, view<10xi32>
+  view.store %c1, %record[1] : i32, view<10xi32>
+  view.store %c0, %record[2] : i32, view<10xi32>
+  view.store %c0, %record[3] : i32, view<10xi32>
+  view.store %c0, %record[4] : i32, view<10xi32>
+  view.store %c0, %record[5] : i32, view<10xi32>
+  view.store %c0, %record[6] : i32, view<10xi32>
+  view.store %c0, %record[7] : i32, view<10xi32>
+  view.store %c0, %record[8] : i32, view<10xi32>
+  view.store %c0, %record[9] : i32, view<10xi32>
   kernel.return
 }
 
@@ -44,12 +49,49 @@ kernel.def @set_bank_scales() {
   kernel.return
 }
 
+kernel.def @setup_expert_numeric_live8() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%epoch: buffer, %tasks: buffer) {
+  %origin = index.constant 0 : offset
+  %c4 = index.constant 4 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+  %record = buffer.view %tasks[%c4] : buffer -> view<10xi32>
+  %c1 = scalar.constant 1 : i32
+  %c0 = scalar.constant 0 : i32
+  %c8 = scalar.constant 8 : i32
+  view.store %c1, %header[0] : i32, view<3xi32>
+  view.store %c1, %header[1] : i32, view<3xi32>
+  view.store %c1, %header[2] : i32, view<3xi32>
+  view.store %c1, %task_header[0] : i32, view<1xi32>
+  view.store %c0, %record[0] : i32, view<10xi32>
+  view.store %c8, %record[1] : i32, view<10xi32>
+  %c0i = scalar.constant 0 : i32
+  %c1i = scalar.constant 1 : i32
+  %c2i = scalar.constant 2 : i32
+  %c3i = scalar.constant 3 : i32
+  %c4i = scalar.constant 4 : i32
+  %c5i = scalar.constant 5 : i32
+  %c6i = scalar.constant 6 : i32
+  %c7i = scalar.constant 7 : i32
+  view.store %c0i, %record[2] : i32, view<10xi32>
+  view.store %c1i, %record[3] : i32, view<10xi32>
+  view.store %c2i, %record[4] : i32, view<10xi32>
+  view.store %c3i, %record[5] : i32, view<10xi32>
+  view.store %c4i, %record[6] : i32, view<10xi32>
+  view.store %c5i, %record[7] : i32, view<10xi32>
+  view.store %c6i, %record[8] : i32, view<10xi32>
+  view.store %c7i, %record[9] : i32, view<10xi32>
+  kernel.return
+}
+
 check.case public @gate_up_numeric {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
   %work = check.literal value(1) : index
   %epoch = check.generate.fill value(0) : tensor<3xi32>
-  %tasks = check.generate.fill value(0) : tensor<7xi32>
-  kernel.launch @setup_expert_numeric(%epoch, %tasks) : (tensor<3xi32>, tensor<7xi32>)
+  %tasks = check.generate.fill value(0) : tensor<11xi32>
+  kernel.launch @setup_expert_numeric(%epoch, %tasks) : (tensor<3xi32>, tensor<11xi32>)
   %gate_bank = check.generate.fill value(56) : tensor<1048704xi8>
   %up_bank = check.generate.fill value(56) : tensor<1048704xi8>
   kernel.launch @set_bank_scales(%gate_bank) : (tensor<1048704xi8>)
@@ -59,7 +101,7 @@ check.case public @gate_up_numeric {
   %hidden = check.generate.fill value(-17.0) : tensor<3840x512xbf16>
   %origin = check.literal value(0) : offset
   %split = check.literal value(128) : index
-  kernel.launch @qwen_coder_expert_gate_up[%work](%epoch, %tasks, %xcodes, %xscales, %gate_bank, %origin, %up_bank, %origin, %gate_bank, %up_bank, %split, %hidden) : [index](tensor<3xi32>, tensor<7xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, offset, tensor<1048704xi8>, tensor<1048704xi8>, index, tensor<3840x512xbf16>)
+  kernel.launch @qwen_coder_expert_gate_up[%work](%epoch, %tasks, %xcodes, %xscales, %gate_bank, %origin, %up_bank, %origin, %gate_bank, %up_bank, %split, %hidden) : [index](tensor<3xi32>, tensor<11xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, offset, tensor<1048704xi8>, tensor<1048704xi8>, index, tensor<3840x512xbf16>)
   %actual = check.tensor.view %hidden offset(0) : tensor<3840x512xbf16> -> tensor<1x512xbf16>
   %expected = check.generate.fill value(4194304.0) : tensor<1x512xbf16>
   %next = check.tensor.view %hidden offset(1024) : tensor<3840x512xbf16> -> tensor<1x512xbf16>
@@ -73,8 +115,8 @@ check.case public @down_numeric {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
   %work = check.literal value(1) : index
   %epoch = check.generate.fill value(0) : tensor<3xi32>
-  %tasks = check.generate.fill value(0) : tensor<7xi32>
-  kernel.launch @setup_expert_numeric(%epoch, %tasks) : (tensor<3xi32>, tensor<7xi32>)
+  %tasks = check.generate.fill value(0) : tensor<11xi32>
+  kernel.launch @setup_expert_numeric(%epoch, %tasks) : (tensor<3xi32>, tensor<11xi32>)
   %down_bank = check.generate.fill value(56) : tensor<1048704xi8>
   kernel.launch @set_bank_scales(%down_bank) : (tensor<1048704xi8>)
   %route_codes = check.generate.fill value(56) : tensor<3840x512xi8>
@@ -82,12 +124,60 @@ check.case public @down_numeric {
   %out = check.generate.fill value(-17.0) : tensor<3840x2048xbf16>
   %origin = check.literal value(0) : offset
   %split = check.literal value(128) : index
-  kernel.launch @qwen_coder_expert_down[%work](%epoch, %tasks, %route_codes, %route_scales, %down_bank, %origin, %down_bank, %split, %out) : [index](tensor<3xi32>, tensor<7xi32>, tensor<3840x512xi8>, tensor<3840x4xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, index, tensor<3840x2048xbf16>)
+  kernel.launch @qwen_coder_expert_down[%work](%epoch, %tasks, %route_codes, %route_scales, %down_bank, %origin, %down_bank, %split, %out) : [index](tensor<3xi32>, tensor<11xi32>, tensor<3840x512xi8>, tensor<3840x4xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, index, tensor<3840x2048xbf16>)
   %actual = check.tensor.view %out offset(0) : tensor<3840x2048xbf16> -> tensor<1x2048xbf16>
   %expected = check.generate.fill value(512.0) : tensor<1x2048xbf16>
   %next = check.tensor.view %out offset(4096) : tensor<3840x2048xbf16> -> tensor<1x2048xbf16>
   %expected_next = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
   check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x2048xbf16>
+  check.return
+}
+
+check.case public @gate_up_live8_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %work = check.literal value(1) : index
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %tasks = check.generate.fill value(0) : tensor<11xi32>
+  kernel.launch @setup_expert_numeric_live8(%epoch, %tasks) : (tensor<3xi32>, tensor<11xi32>)
+  %gate_bank = check.generate.fill value(56) : tensor<1048704xi8>
+  %up_bank = check.generate.fill value(56) : tensor<1048704xi8>
+  kernel.launch @set_bank_scales(%gate_bank) : (tensor<1048704xi8>)
+  kernel.launch @set_bank_scales(%up_bank) : (tensor<1048704xi8>)
+  %xcodes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(1.0) : tensor<384x16xf32>
+  %hidden = check.generate.fill value(-17.0) : tensor<3840x512xbf16>
+  %origin = check.literal value(0) : offset
+  %split = check.literal value(128) : index
+  kernel.launch @qwen_coder_expert_gate_up[%work](%epoch, %tasks, %xcodes, %xscales, %gate_bank, %origin, %up_bank, %origin, %gate_bank, %up_bank, %split, %hidden) : [index](tensor<3xi32>, tensor<11xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, offset, tensor<1048704xi8>, tensor<1048704xi8>, index, tensor<3840x512xbf16>)
+  %actual = check.tensor.view %hidden offset(0) : tensor<3840x512xbf16> -> tensor<8x512xbf16>
+  %expected = check.generate.fill value(4194304.0) : tensor<8x512xbf16>
+  %next = check.tensor.view %hidden offset(8192) : tensor<3840x512xbf16> -> tensor<1x512xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<8x512xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x512xbf16>
+  check.return
+}
+
+check.case public @down_live8_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %work = check.literal value(1) : index
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %tasks = check.generate.fill value(0) : tensor<11xi32>
+  kernel.launch @setup_expert_numeric_live8(%epoch, %tasks) : (tensor<3xi32>, tensor<11xi32>)
+  %down_bank = check.generate.fill value(56) : tensor<1048704xi8>
+  kernel.launch @set_bank_scales(%down_bank) : (tensor<1048704xi8>)
+  %route_codes = check.generate.fill value(56) : tensor<3840x512xi8>
+  %route_scales = check.generate.fill value(1.0) : tensor<3840x4xf32>
+  %out = check.generate.fill value(-17.0) : tensor<3840x2048xbf16>
+  %origin = check.literal value(0) : offset
+  %split = check.literal value(128) : index
+  kernel.launch @qwen_coder_expert_down[%work](%epoch, %tasks, %route_codes, %route_scales, %down_bank, %origin, %down_bank, %split, %out) : [index](tensor<3xi32>, tensor<11xi32>, tensor<3840x512xi8>, tensor<3840x4xf32>, tensor<1048704xi8>, offset, tensor<1048704xi8>, index, tensor<3840x2048xbf16>)
+  %actual = check.tensor.view %out offset(0) : tensor<3840x2048xbf16> -> tensor<8x2048xbf16>
+  %expected = check.generate.fill value(512.0) : tensor<8x2048xbf16>
+  %next = check.tensor.view %out offset(32768) : tensor<3840x2048xbf16> -> tensor<1x2048xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<8x2048xbf16>
   check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x2048xbf16>
   check.return
 }

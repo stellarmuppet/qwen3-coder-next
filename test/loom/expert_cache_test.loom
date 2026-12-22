@@ -6,6 +6,7 @@
 kernel.decl @flash_next_cache_routes(%enabled: i1) launch(%distance: index, %state: buffer, %epoch: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer)
 
 func.decl @expert_cache_routes(%capacity: index, %tokens: index, %routes_per_token: index, %keys: index, %record_rows: index, %layer: index, %layers: index, %retained: index, %state: buffer, %ids: buffer, %grouped: i1, %ranks: buffer, %tasks: buffer)
+
 func.decl @expert_cache_fill_split(%keys: index, %slots: index, %gate_bytes: offset, %up_bytes: offset, %down_bytes: offset, %state: buffer, %src_g: buffer, %src_u: buffer, %src_d: buffer, %dst_g: buffer, %dst_u: buffer, %dst_d: buffer, %split: index, %spill_g: buffer, %spill_u: buffer, %spill_d: buffer)
 
 kernel.def @small_routes() {
@@ -35,6 +36,79 @@ kernel.def @small_fill() {
   kernel.return
 }
 
+kernel.def @small_routes8() {
+  %c1 = index.constant 1 : index
+  %c16 = index.constant 16 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c16, %c1, %c1) : index
+} launch(%tokens: index, %state: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %tokens_ok = index.assume %tokens [range(%tokens, 0, 4)] : index
+  %grouped = scalar.constant true : i1
+  func.call @expert_cache_routes(%c4, %tokens_ok, %c4, %c16, %c8, %c0, %c1, %c4, %state, %ids, %grouped, %ranks, %tasks) : (index, index, index, index, index, index, index, index, buffer, buffer, i1, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @verify_routes8() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%tasks: buffer, %out_header: buffer, %out_live0: buffer, %out_live1: buffer, %out_total: buffer, %out_last1: buffer) {
+  %origin = index.constant 0 : offset
+  %record_origin = index.constant 4 : offset
+  %header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+  %records = buffer.view %tasks[%record_origin] : buffer -> view<16x10xi32>
+  %word = view.load %header[0] : view<1xi32> -> i32
+  %live0 = view.load %records[0, 1] : view<16x10xi32> -> i32
+  %live1 = view.load %records[1, 1] : view<16x10xi32> -> i32
+  %last1 = view.load %records[1, 9] : view<16x10xi32> -> i32
+  %c0 = scalar.constant 0 : i32
+  %e0 = view.load %records[0, 2] : view<16x10xi32> -> i32
+  %e1 = view.load %records[0, 3] : view<16x10xi32> -> i32
+  %e2 = view.load %records[0, 4] : view<16x10xi32> -> i32
+  %e3 = view.load %records[0, 5] : view<16x10xi32> -> i32
+  %e4 = view.load %records[0, 6] : view<16x10xi32> -> i32
+  %e5 = view.load %records[0, 7] : view<16x10xi32> -> i32
+  %e6 = view.load %records[0, 8] : view<16x10xi32> -> i32
+  %e7 = view.load %records[0, 9] : view<16x10xi32> -> i32
+  %s1 = scalar.addi %e0, %e1 : i32
+  %s2 = scalar.addi %s1, %e2 : i32
+  %s3 = scalar.addi %s2, %e3 : i32
+  %s4 = scalar.addi %s3, %e4 : i32
+  %s5 = scalar.addi %s4, %e5 : i32
+  %s6 = scalar.addi %s5, %e6 : i32
+  %s7 = scalar.addi %s6, %e7 : i32
+  %f0 = view.load %records[1, 2] : view<16x10xi32> -> i32
+  %f1 = view.load %records[1, 3] : view<16x10xi32> -> i32
+  %f2 = view.load %records[1, 4] : view<16x10xi32> -> i32
+  %f3 = view.load %records[1, 5] : view<16x10xi32> -> i32
+  %f4 = view.load %records[1, 6] : view<16x10xi32> -> i32
+  %f5 = view.load %records[1, 7] : view<16x10xi32> -> i32
+  %f6 = view.load %records[1, 8] : view<16x10xi32> -> i32
+  %f7 = view.load %records[1, 9] : view<16x10xi32> -> i32
+  %t1 = scalar.addi %f0, %f1 : i32
+  %t2 = scalar.addi %t1, %f2 : i32
+  %t3 = scalar.addi %t2, %f3 : i32
+  %t4 = scalar.addi %t3, %f4 : i32
+  %t5 = scalar.addi %t4, %f5 : i32
+  %t6 = scalar.addi %t5, %f6 : i32
+  %t7 = scalar.addi %t6, %f7 : i32
+  %total = scalar.addi %s7, %t7 : i32
+  %oh = buffer.view %out_header[%origin] : buffer -> view<1xi32>
+  %ol0 = buffer.view %out_live0[%origin] : buffer -> view<1xi32>
+  %ol1 = buffer.view %out_live1[%origin] : buffer -> view<1xi32>
+  %ot = buffer.view %out_total[%origin] : buffer -> view<1xi32>
+  %olast = buffer.view %out_last1[%origin] : buffer -> view<1xi32>
+  view.store %word, %oh[0] : i32, view<1xi32>
+  view.store %live0, %ol0[0] : i32, view<1xi32>
+  view.store %live1, %ol1[0] : i32, view<1xi32>
+  view.store %total, %ot[0] : i32, view<1xi32>
+  view.store %last1, %olast[0] : i32, view<1xi32>
+  kernel.return
+}
+
 check.case public @cache_routes_full_capacity_guards {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
   %enabled = check.literal value(true) : i1
@@ -45,10 +119,10 @@ check.case public @cache_routes_full_capacity_guards {
   %state_backing = check.generate.fill value(127) : tensor<4608xi8>
   %state = check.tensor.view %state_backing offset(0) : tensor<4608xi8> -> tensor<4352xi8>
   %state_guard = check.tensor.view %state_backing offset(4352) : tensor<4608xi8> -> tensor<256xi8>
-  %tasks_backing = check.generate.fill value(-7) : tensor<8897xi32>
-  %tasks = check.tensor.view %tasks_backing offset(0) : tensor<8897xi32> -> tensor<8833xi32>
-  %tasks_guard = check.tensor.view %tasks_backing offset(35332) : tensor<8897xi32> -> tensor<64xi32>
-  kernel.launch @flash_next_cache_routes[%enabled](%distance, %state, %epoch, %ids, %ranks, %tasks) : [i1](index, tensor<4352xi8>, tensor<3xi32>, tensor<3840xi32>, tensor<3840xi32>, tensor<8833xi32>)
+  %tasks_backing = check.generate.fill value(-7) : tensor<9985xi32>
+  %tasks = check.tensor.view %tasks_backing offset(0) : tensor<9985xi32> -> tensor<9921xi32>
+  %tasks_guard = check.tensor.view %tasks_backing offset(39684) : tensor<9985xi32> -> tensor<64xi32>
+  kernel.launch @flash_next_cache_routes[%enabled](%distance, %state, %epoch, %ids, %ranks, %tasks) : [i1](index, tensor<4352xi8>, tensor<3xi32>, tensor<3840xi32>, tensor<3840xi32>, tensor<9921xi32>)
   %expected_state_guard = check.generate.fill value(127) : tensor<256xi8>
   %expected_tasks_guard = check.generate.fill value(-7) : tensor<64xi32>
   check.expect.bitwise actual(%state_guard) expected(%expected_state_guard) : tensor<256xi8>
@@ -71,5 +145,56 @@ check.case public @small_cache_roundtrip {
   %expected_spill = check.tensor.view %src offset(65792) : tensor<65792xi32> -> tensor<49344xi32>
   check.expect.bitwise actual(%dst) expected(%expected_dst) : tensor<16448xi32>
   check.expect.bitwise actual(%spill) expected(%expected_spill) : tensor<49344xi32>
+  check.return
+}
+
+check.case public @rows8_routes_group_full_and_tail {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  // 16 routes all to expert 0 split into two full 8-route records.
+  %tokens4 = check.literal value(4) : index
+  %state = check.generate.fill value(0) : tensor<136xi8>
+  %ids_full = check.generate.fill value(0) : tensor<16xi32>
+  %ranks_full = check.generate.fill value(-7) : tensor<16xi32>
+  %tasks_b = check.generate.fill value(-7) : tensor<177xi32>
+  %tasks_full = check.tensor.view %tasks_b offset(0) : tensor<177xi32> -> tensor<161xi32>
+  %guard_full = check.tensor.view %tasks_b offset(644) : tensor<177xi32> -> tensor<16xi32>
+  kernel.launch @small_routes8(%tokens4, %state, %ids_full, %ranks_full, %tasks_full) : (index, tensor<136xi8>, tensor<16xi32>, tensor<16xi32>, tensor<161xi32>)
+  %oh = check.generate.fill value(0) : tensor<1xi32>
+  %ol0 = check.generate.fill value(0) : tensor<1xi32>
+  %ol1 = check.generate.fill value(0) : tensor<1xi32>
+  %ot = check.generate.fill value(0) : tensor<1xi32>
+  %olast = check.generate.fill value(0) : tensor<1xi32>
+  kernel.launch @verify_routes8(%tasks_full, %oh, %ol0, %ol1, %ot, %olast) : (tensor<161xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>)
+  %exp2 = check.generate.fill value(2) : tensor<1xi32>
+  %exp8 = check.generate.fill value(8) : tensor<1xi32>
+  %exp120 = check.generate.fill value(120) : tensor<1xi32>
+  check.expect.bitwise actual(%oh) expected(%exp2) : tensor<1xi32>
+  check.expect.bitwise actual(%ol0) expected(%exp8) : tensor<1xi32>
+  check.expect.bitwise actual(%ol1) expected(%exp8) : tensor<1xi32>
+  check.expect.bitwise actual(%ot) expected(%exp120) : tensor<1xi32>
+  %exp_guard = check.generate.fill value(-7) : tensor<16xi32>
+  check.expect.bitwise actual(%guard_full) expected(%exp_guard) : tensor<16xi32>
+  // 12 routes all to expert 0: one full record plus a live-4 partial record
+  // whose unused route fields are zeroed.
+  %tokens3 = check.literal value(3) : index
+  %state_tail = check.generate.fill value(0) : tensor<136xi8>
+  %ids_tail = check.generate.fill value(0) : tensor<16xi32>
+  %ranks_tail = check.generate.fill value(-7) : tensor<16xi32>
+  %tasks_tail = check.generate.fill value(0) : tensor<161xi32>
+  kernel.launch @small_routes8(%tokens3, %state_tail, %ids_tail, %ranks_tail, %tasks_tail) : (index, tensor<136xi8>, tensor<16xi32>, tensor<16xi32>, tensor<161xi32>)
+  %oh2 = check.generate.fill value(0) : tensor<1xi32>
+  %ol02 = check.generate.fill value(0) : tensor<1xi32>
+  %ol12 = check.generate.fill value(0) : tensor<1xi32>
+  %ot2 = check.generate.fill value(0) : tensor<1xi32>
+  %olast2 = check.generate.fill value(0) : tensor<1xi32>
+  kernel.launch @verify_routes8(%tasks_tail, %oh2, %ol02, %ol12, %ot2, %olast2) : (tensor<161xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>)
+  %exp4 = check.generate.fill value(4) : tensor<1xi32>
+  %exp66 = check.generate.fill value(66) : tensor<1xi32>
+  %exp0 = check.generate.fill value(0) : tensor<1xi32>
+  check.expect.bitwise actual(%oh2) expected(%exp2) : tensor<1xi32>
+  check.expect.bitwise actual(%ol02) expected(%exp8) : tensor<1xi32>
+  check.expect.bitwise actual(%ol12) expected(%exp4) : tensor<1xi32>
+  check.expect.bitwise actual(%ot2) expected(%exp66) : tensor<1xi32>
+  check.expect.bitwise actual(%olast2) expected(%exp0) : tensor<1xi32>
   check.return
 }

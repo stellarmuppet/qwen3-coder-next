@@ -271,6 +271,54 @@ GQA-coalesced attention pipeline at `44.23 us` (BF16 cache) vs `45.02 us`
 (block8 cache), ~1.8% kernel overhead in exchange for half the KV residency
 and traffic.
 
+## Prefill optimization pass
+
+Two prefill bottlenecks were addressed without changing numeric formats or
+per-token accumulation order:
+
+- **Token-grouped dense FP8 projections**: each warp task now owns an output
+  row and a group of up to four tokens. The weight fragment and weight scale
+  are loaded and converted once per 128-channel block, then reused by each
+  live token accumulator; the launch grid uses `ceil(tokens / 4)` task groups.
+  A scalar fast path remains for groups with only one live token, so
+  one-token decode executes the original single-token schedule. The kernels
+  preserve each token's F32 block accumulation, BF16 output rounding, and
+  decode behavior.
+- **Eight-route expert records with shared weight fragments**: grouped expert
+  records now contain `slot, live, route[0..7]` (10 `i32` fields, 40 bytes),
+  and task-table geometry uses `min(routes, routes / 8 + 512)` records.
+  `qwen_coder_expert_gate_up` and `qwen_coder_expert_down` load each weight
+  fragment once per K block and apply it to all live routes in the record.
+  Gate and up run as separate weight-sharing passes to keep register pressure
+  low; single-route records retain a fused scalar fast path for decode.
+
+Kernel-level `loom-benchmark --measure=dispatch_complete` results at 384 live
+tokens (same 4096-route prefill workload for experts; dense median of 100 ms
+dispatch runs):
+
+- `fp8_in_proj_qkvz`: `19.113 -> 15.312 ms` (1.25x)
+- `fp8_linear_4096_2048`: `6.540 -> 4.825 ms` (1.36x)
+- `fp8_linear_2048_512`: `0.647 -> 0.452 ms` (1.43x)
+- `fp8_linear_512_2048`: `0.663 -> 0.450 ms` (1.47x)
+- `expert_gate_up` (rows 4 -> rows 8 shared): `12.315 -> 8.010 ms`
+  (1.54x over 4096 routes)
+- `expert_down` (rows 4 -> rows 8 shared): `7.918 -> 5.739 ms`
+  (1.38x over 4096 routes; route-spread fixture)
+
+At one live token, isolated dispatch checks for the scalar fast paths remain
+unchanged (~`65.6 us` expert gate/up and ~`34.9 us` expert down), and the full
+model decode rate is unchanged within noise.
+
+End-to-end test-server A/B on the same 44 GiB card, 48 host layers and
+`retained = 256`:
+
+- 384-token completion prefill median: `2.867 -> 1.757 s` (1.63x, ~134 ->
+  ~219 prompt tok/s), with 0 kernel compile warnings/errors (226 kernels).
+- Short-context 64-token decode median: `1.370 -> 1.376 s` (~46.7 -> ~46.5
+  output tok/s, unchanged within run variance).
+- Device pool retained/peak memory unchanged: `43,312,189,440` bytes committed
+  and peak of `47,244,640,256` bytes; expert storage `38,661,267,456` bytes.
+
 ## Validation record
 
 Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
@@ -295,18 +343,20 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - Profiling-style throughput on the 289-token tool prompt was ~114 prompt
   tok/s (~2.5 s prefill) and ~31 decode tok/s; short prompts prefill at
   ~90-105 tok/s and decode at ~35-41 tok/s.
-- Kernel unit suite passes 49 `check.case` checks via
+- Kernel unit suite passes 55 `check.case` checks via
   `python3 test/run_loom_unit.py --device=amdgpu://1`: BF16 linear numerics
-  and guards, native FP8 linear numerics and guards,
+  and guards, native FP8 linear numerics and guards (including seven-token
+  grouped dense cases with tail guards plus one-token scalar cases),
   rmsnorm/swiglu/GDN-gate fused-vs-sequential bitwise checks, embedding/norm/
   quantization/GDN-layout guards, attention prepare/read/paged-KV guards, the
   tiled GQA attention differential across pages and split partitions, the
   block-scaled KV preparation/differential tests with exact-end guards, GDN
-  convolve/recur/gate guards, routed-expert numeric plus gate/up/down spill
-  paths and combine, expert-cache route/fill roundtrip and capacity guards,
-  routing, output-row selection, token map, and storage padding. The BF16
-  linear, FP8 linear, fusion, expert numeric, tiled attention, and block8 KV
-  tests also pass with `--sanitizer=access`.
+  convolve/recur/gate guards, routed-expert numeric plus live-8 multi-route
+  and gate/up/down spill paths and combine, expert-cache route/fill roundtrip,
+  capacity guards, and rows-8 full/tail route grouping, routing, output-row
+  selection, token map, and storage padding. The BF16 linear, FP8 linear,
+  fusion, expert numeric, tiled attention, and block8 KV tests also pass with
+  `--sanitizer=access`.
 - Live server regression check passes via
   `python3 test/prefill_boundary.py --url http://127.0.0.1:18080`:
   prompts of 383, 384, 383, 382, 385, 400, and 500 tokens all complete
@@ -345,6 +395,18 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
   prefill at ~4.46 s (~120 prompt tok/s).
 - All 46 unit `check.case` checks pass, and access-sanitized checks pass for
   the BF16, FP8, fused-epilogue, and expert numeric suites.
+
+### Prefill optimization validation (2026-12-21, 44 GiB pool)
+
+- The final token-grouped dense FP8 and rows-8 shared-route expert path passes
+  `test/smoke_chat.py`, `test/prefill_boundary.py` (383, 384, 383, 382, 385,
+  400, 500 prompt tokens plus post-request chats), and a coherent 2048-token
+  chunked prompt (9.66 s) on the test server, with 226 kernels compiled and
+  0 warnings/errors.
+- Controlled test-server A/B on the same card: 384-token prefill median
+  `2.867 -> 1.757 s` (1.63x), short decode median `1.370 -> 1.376 s`
+  (unchanged within noise), and device pool committed/peak unchanged at
+  `43,312,189,440` bytes of the `47,244,640,256`-byte limit.
 
 ## Remaining limits
 

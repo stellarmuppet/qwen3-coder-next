@@ -82,7 +82,7 @@ template.def<@qwen_sparse.expert.bounds> pure @qwen_coder_cache_bounds() -> (ind
 
 template.def<@qwen_sparse.expert.records> pure @qwen_coder_records(%tokens: index, %verification: index) -> (i1, index) {
   %grouped = scalar.constant true : i1
-  %rows = index.constant 4 : index
+  %rows = index.constant 8 : index
   template.return %grouped, %rows : i1, index
 }
 

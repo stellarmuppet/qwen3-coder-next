@@ -26,8 +26,9 @@ func.def public readonly inline @qwen_coder_expert_task_count(%tasks: buffer) ->
   func.return %count : index
 }
 
-// One warp owns one output channel for a task record of up to four routes.
-// Gate and up projections share weight loads across the four routes.
+// One warp owns one output channel for a task record of up to eight routes.
+// Multi-route records share weight fragments across routes per projection;
+// single-route decode records keep the original fused scalar fast path.
 kernel.def @qwen_coder_expert_gate_up(%work_count: index) requires [#target.subgroup.size<32>] {
   %c1 = index.constant 1 : index
   %capacity = config.get @flash_next.token_count : index
@@ -46,14 +47,20 @@ kernel.def @qwen_coder_expert_gate_up(%work_count: index) requires [#target.subg
   %token_value = index.cast %word : i32 to index
   %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
   %c10 = index.constant 10 : index
-  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
   %c512 = index.constant 512 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
+  %c7 = index.constant 7 : index
   %c1top = index.constant 1 : index
   %route_capacity = index.mul %capacity, %c10 : index
   %last_token = index.sub %capacity, %c1top : index
   %last_route = index.sub %route_capacity, %c1top : index
   %routes = index.mul %tokens, %c10 : index
-  %full_records = index.div %routes, %c4 : index
+  %full_records = index.div %routes, %c8 : index
   %population = index.add %full_records, %c512 : index
   %smaller = index.cmp ult, %routes, %population : index
   %record_max0 = scf.select %smaller, %routes, %population : index
@@ -63,7 +70,7 @@ kernel.def @qwen_coder_expert_gate_up(%work_count: index) requires [#target.subg
   %task_value = index.cast %task_word : i32 to index
   %record_count = index.assume %task_value [range(%task_value, 0, %record_max)] : index
   %record_origin = index.constant 4 : offset
-  %records = buffer.view %tasks[%record_origin] : buffer -> view<327680x6xi32>
+  %records = buffer.view %tasks[%record_origin] : buffer -> view<327680x10xi32>
   %total = index.mul %record_count, %c512 : index
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
@@ -71,9 +78,9 @@ kernel.def @qwen_coder_expert_gate_up(%work_count: index) requires [#target.subg
   %wave_ok = index.assume %wave [range(%wave, 0, 7)] : index
   %lane = kernel.subgroup.lane.id : index
   %lane_ok = index.assume %lane [range(%lane, 0, 31)] : index
-  %c8 = index.constant 8 : index
-  %global = index.madd %worker, %c8, %wave_ok : index
-  %stride = index.mul %workers, %c8 : index
+  %c8w = index.constant 8 : index
+  %global = index.madd %worker, %c8w, %wave_ok : index
+  %stride = index.mul %workers, %c8w : index
   %xview = buffer.view %xcodes[%origin] : buffer -> view<[%capacity]x2048xf8E4M3>
   %xsview = buffer.view %xscales[%origin] : buffer -> view<[%capacity]x16xf32>
   %hview = buffer.view %hidden[%origin] : buffer -> view<[%route_capacity]x512xbf16>
@@ -94,13 +101,18 @@ kernel.def @qwen_coder_expert_gate_up(%work_count: index) requires [#target.subg
     %channel0 = index.rem %work, %c512 : index
     %task = index.assume %task0 [range(%task0, 0, 327679)] : index
     %channel = index.assume %channel0 [range(%channel0, 0, 511)] : index
-    %slot_word = view.load %records[%task, 0] : view<327680x6xi32> -> i32
-    %live_word = view.load %records[%task, 1] : view<327680x6xi32> -> i32
+    %slot_word = view.load %records[%task, 0] : view<327680x10xi32> -> i32
+    %live_word = view.load %records[%task, 1] : view<327680x10xi32> -> i32
     %slot_value0 = index.cast %slot_word : i32 to index
     %live_value0 = index.cast %live_word : i32 to index
     %slot_value = index.assume %slot_value0 [range(%slot_value0, 0, 511)] : index
-    %live = index.assume %live_value0 [range(%live_value0, 1, 4)] : index
-    %routes_vec = vector.load %records[%task, 2] : view<327680x6xi32> -> vector<4xi32>
+    %live = index.assume %live_value0 [range(%live_value0, 1, 8)] : index
+
+    %rw0 = view.load %records[%task, 2] : view<327680x10xi32> -> i32
+    %route0_value = index.cast %rw0 : i32 to index
+    %route0 = index.assume %route0_value [range(%route0_value, 0, %last_route)] : index
+    %tok0 = index.div %route0, %c10 : index
+    %tok0_ok = index.assume %tok0 [range(%tok0, 0, %last_token)] : index
     %separated = index.cmp ult, %split, %slots : index
     %suffix = index.cmp uge, %slot_value, %split : index
     %temporary = scalar.andi %separated, %suffix : i1
@@ -123,59 +135,439 @@ kernel.def @qwen_coder_expert_gate_up(%work_count: index) requires [#target.subg
     %rowblock0 = index.div %channel, %c128 : index
     %rowblock = index.assume %rowblock0 [range(%rowblock0, 0, 3)] : index
     %within = index.mul %lane_ok, %c4 : index
-    scf.for %r = [%c0 to %c4 step %c1] unroll {
-      %active = index.cmp ult, %r, %live : index
-      scf.if %active {
-        %route_word = vector.extract %routes_vec[%r] : vector<4xi32> -> i32
-        %route0 = index.cast %route_word : i32 to index
-        %route = index.assume %route0 [range(%route0, 0, %last_route)] : index
-        %tok0 = index.div %route, %c10 : index
-        %tok = index.assume %tok0 [range(%tok0, 0, %last_token)] : index
-        %gsum, %usum = scf.for %b = [%c0 to %c16 step %c1](%gacc = %v0f4 : vector<4xf32>, %uacc = %v0f4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) {
-          %b_ok = index.assume %b [range(%b, 0, 15)] : index
-          %kchannel0 = index.madd %b_ok, %c128, %within : index
-          %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 2044)] : index
-          %wgq = vector.load %g_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
-          %wuq = vector.load %u_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
-          %wg = vector.extf %wgq : vector<4xf8E4M3> to vector<4xf32>
-          %wu = vector.extf %wuq : vector<4xf8E4M3> to vector<4xf32>
-          %xq = vector.load %xview[%tok, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
-          %xf = vector.extf %xq : vector<4xf8E4M3> to vector<4xf32>
-          %pg = vector.mulf %xf, %wg : vector<4xf32>
-          %pu = vector.mulf %xf, %wu : vector<4xf32>
-          %wsg0 = view.load %g_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
-          %wsu0 = view.load %u_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
-          %wsg = scalar.extf %wsg0 : bf16 to f32
-          %wsu = scalar.extf %wsu0 : bf16 to f32
-          %xs = view.load %xsview[%tok, %b_ok] : view<[%capacity]x16xf32> -> f32
-          %fg = scalar.mulf %xs, %wsg : f32
-          %fu = scalar.mulf %xs, %wsu : f32
-          %fgv = vector.splat %fg : vector<4xf32>
-          %fuv = vector.splat %fu : vector<4xf32>
-          %gs = vector.mulf %pg, %fgv : vector<4xf32>
-          %us = vector.mulf %pu, %fuv : vector<4xf32>
-          %gn = vector.addf %gacc, %gs : vector<4xf32>
-          %un = vector.addf %uacc, %us : vector<4xf32>
-          scf.yield %gn, %un : vector<4xf32>, vector<4xf32>
+    %single = index.cmp eq, %live, %c1 : index
+    scf.if %single {
+
+      %g0, %u0 = scf.for %b = [%c0 to %c16 step %c1](%gs = %v0f4 : vector<4xf32>, %us = %v0f4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) {
+        %b_ok = index.assume %b [range(%b, 0, 15)] : index
+        %kchannel0 = index.madd %b_ok, %c128, %within : index
+        %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 2044)] : index
+        %wgq = vector.load %g_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
+        %wuq = vector.load %u_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
+        %wg = vector.extf %wgq : vector<4xf8E4M3> to vector<4xf32>
+        %wu = vector.extf %wuq : vector<4xf8E4M3> to vector<4xf32>
+        %wsg0 = view.load %g_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
+        %wsu0 = view.load %u_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
+        %wsg = scalar.extf %wsg0 : bf16 to f32
+        %wsu = scalar.extf %wsu0 : bf16 to f32
+        %xv_s = vector.load %xview[%tok0, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+        %xf_s = vector.extf %xv_s : vector<4xf8E4M3> to vector<4xf32>
+        %pg_s = vector.mulf %xf_s, %wg : vector<4xf32>
+        %pu_s = vector.mulf %xf_s, %wu : vector<4xf32>
+        %xs_s = view.load %xsview[%tok0, %b_ok] : view<[%capacity]x16xf32> -> f32
+        %fg_s = scalar.mulf %xs_s, %wsg : f32
+        %fu_s = scalar.mulf %xs_s, %wsu : f32
+        %fgv_s = vector.splat %fg_s : vector<4xf32>
+        %fuv_s = vector.splat %fu_s : vector<4xf32>
+        %sgp_s = vector.mulf %pg_s, %fgv_s : vector<4xf32>
+        %sup_s = vector.mulf %pu_s, %fuv_s : vector<4xf32>
+        %ng = vector.addf %gs, %sgp_s : vector<4xf32>
+        %nu = vector.addf %us, %sup_s : vector<4xf32>
+        scf.yield %ng, %nu : vector<4xf32>, vector<4xf32>
+      }
+      %pg0 = vector.reduce<addf> %g0, %c0f : vector<4xf32>, f32
+      %pu0 = vector.reduce<addf> %u0, %c0f : vector<4xf32>, f32
+      %gs0 = kernel.subgroup.reduce<addf> %pg0 : f32
+      %us0 = kernel.subgroup.reduce<addf> %pu0 : f32
+      %ng0 = scalar.negf %gs0 : f32
+      %ex0 = scalar.expf<afn> %ng0 : f32
+      %den0 = scalar.addf %c1f, %ex0 : f32
+      %silu0 = scalar.divf %gs0, %den0 : f32
+      %prod0 = scalar.mulf %silu0, %us0 : f32
+      %packed0 = scalar.fptrunc %prod0 : f32 to bf16
+      view.store %packed0, %hview[%route0, %channel] : bf16, view<[%route_capacity]x512xbf16>
+    } else {
+
+      %rw1 = view.load %records[%task, 3] : view<327680x10xi32> -> i32
+      %route1_value = index.cast %rw1 : i32 to index
+      %route1 = index.assume %route1_value [range(%route1_value, 0, %last_route)] : index
+      %tok1 = index.div %route1, %c10 : index
+      %tok1_ok = index.assume %tok1 [range(%tok1, 0, %last_token)] : index
+      %rw2 = view.load %records[%task, 4] : view<327680x10xi32> -> i32
+      %route2_value = index.cast %rw2 : i32 to index
+      %route2 = index.assume %route2_value [range(%route2_value, 0, %last_route)] : index
+      %tok2 = index.div %route2, %c10 : index
+      %tok2_ok = index.assume %tok2 [range(%tok2, 0, %last_token)] : index
+      %rw3 = view.load %records[%task, 5] : view<327680x10xi32> -> i32
+      %route3_value = index.cast %rw3 : i32 to index
+      %route3 = index.assume %route3_value [range(%route3_value, 0, %last_route)] : index
+      %tok3 = index.div %route3, %c10 : index
+      %tok3_ok = index.assume %tok3 [range(%tok3, 0, %last_token)] : index
+      %rw4 = view.load %records[%task, 6] : view<327680x10xi32> -> i32
+      %route4_value = index.cast %rw4 : i32 to index
+      %route4 = index.assume %route4_value [range(%route4_value, 0, %last_route)] : index
+      %tok4 = index.div %route4, %c10 : index
+      %tok4_ok = index.assume %tok4 [range(%tok4, 0, %last_token)] : index
+      %rw5 = view.load %records[%task, 7] : view<327680x10xi32> -> i32
+      %route5_value = index.cast %rw5 : i32 to index
+      %route5 = index.assume %route5_value [range(%route5_value, 0, %last_route)] : index
+      %tok5 = index.div %route5, %c10 : index
+      %tok5_ok = index.assume %tok5 [range(%tok5, 0, %last_token)] : index
+      %rw6 = view.load %records[%task, 8] : view<327680x10xi32> -> i32
+      %route6_value = index.cast %rw6 : i32 to index
+      %route6 = index.assume %route6_value [range(%route6_value, 0, %last_route)] : index
+      %tok6 = index.div %route6, %c10 : index
+      %tok6_ok = index.assume %tok6 [range(%tok6, 0, %last_token)] : index
+      %rw7 = view.load %records[%task, 9] : view<327680x10xi32> -> i32
+      %route7_value = index.cast %rw7 : i32 to index
+      %route7 = index.assume %route7_value [range(%route7_value, 0, %last_route)] : index
+      %tok7 = index.div %route7, %c10 : index
+      %tok7_ok = index.assume %tok7 [range(%tok7, 0, %last_token)] : index
+      %has2 = index.cmp uge, %live, %c3 : index
+      %has3 = index.cmp uge, %live, %c4 : index
+      %has4 = index.cmp uge, %live, %c5 : index
+      %has5 = index.cmp uge, %live, %c6 : index
+      %has6 = index.cmp uge, %live, %c7 : index
+      %has7 = index.cmp uge, %live, %c8 : index
+
+      %g0, %g1, %g2, %g3, %g4, %g5, %g6, %g7 = scf.for %b = [%c0 to %c16 step %c1](%s0 = %v0f4 : vector<4xf32>, %s1 = %v0f4 : vector<4xf32>, %s2 = %v0f4 : vector<4xf32>, %s3 = %v0f4 : vector<4xf32>, %s4 = %v0f4 : vector<4xf32>, %s5 = %v0f4 : vector<4xf32>, %s6 = %v0f4 : vector<4xf32>, %s7 = %v0f4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+        %b_ok = index.assume %b [range(%b, 0, 15)] : index
+        %kchannel0 = index.madd %b_ok, %c128, %within : index
+        %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 2044)] : index
+        %wgq = vector.load %g_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
+        %wg = vector.extf %wgq : vector<4xf8E4M3> to vector<4xf32>
+        %wsg0 = view.load %g_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
+        %wsg = scalar.extf %wsg0 : bf16 to f32
+
+        %xv_g0 = vector.load %xview[%tok0, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+        %xf_g0 = vector.extf %xv_g0 : vector<4xf8E4M3> to vector<4xf32>
+        %p_g0 = vector.mulf %xf_g0, %wg : vector<4xf32>
+        %xs_g0 = view.load %xsview[%tok0, %b_ok] : view<[%capacity]x16xf32> -> f32
+        %f_g0 = scalar.mulf %xs_g0, %wsg : f32
+        %fv_g0 = vector.splat %f_g0 : vector<4xf32>
+        %s_g0 = vector.mulf %p_g0, %fv_g0 : vector<4xf32>
+        %ng0 = vector.addf %s0, %s_g0 : vector<4xf32>
+        %xv_g1 = vector.load %xview[%tok1, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+        %xf_g1 = vector.extf %xv_g1 : vector<4xf8E4M3> to vector<4xf32>
+        %p_g1 = vector.mulf %xf_g1, %wg : vector<4xf32>
+        %xs_g1 = view.load %xsview[%tok1, %b_ok] : view<[%capacity]x16xf32> -> f32
+        %f_g1 = scalar.mulf %xs_g1, %wsg : f32
+        %fv_g1 = vector.splat %f_g1 : vector<4xf32>
+        %s_g1 = vector.mulf %p_g1, %fv_g1 : vector<4xf32>
+        %ng1 = vector.addf %s1, %s_g1 : vector<4xf32>
+        %ng2 = scf.if %has2 -> (vector<4xf32>) {
+          %xv_g2 = vector.load %xview[%tok2, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_g2 = vector.extf %xv_g2 : vector<4xf8E4M3> to vector<4xf32>
+          %p_g2 = vector.mulf %xf_g2, %wg : vector<4xf32>
+          %xs_g2 = view.load %xsview[%tok2, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_g2 = scalar.mulf %xs_g2, %wsg : f32
+          %fv_g2 = vector.splat %f_g2 : vector<4xf32>
+          %s_g2 = vector.mulf %p_g2, %fv_g2 : vector<4xf32>
+          %ngi2 = vector.addf %s2, %s_g2 : vector<4xf32>
+          scf.yield %ngi2 : vector<4xf32>
+        } else {
+          scf.yield %s2 : vector<4xf32>
         }
-        %pgr = vector.reduce<addf> %gsum, %c0f : vector<4xf32>, f32
-        %pur = vector.reduce<addf> %usum, %c0f : vector<4xf32>, f32
-        %gs = kernel.subgroup.reduce<addf> %pgr : f32
-        %us = kernel.subgroup.reduce<addf> %pur : f32
-        %ng = scalar.negf %gs : f32
-        %ex = scalar.expf<afn> %ng : f32
-        %den = scalar.addf %c1f, %ex : f32
-        %silu = scalar.divf %gs, %den : f32
-        %prod = scalar.mulf %silu, %us : f32
-        %packed = scalar.fptrunc %prod : f32 to bf16
-        view.store %packed, %hview[%route, %channel] : bf16, view<[%route_capacity]x512xbf16>
+        %ng3 = scf.if %has3 -> (vector<4xf32>) {
+          %xv_g3 = vector.load %xview[%tok3, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_g3 = vector.extf %xv_g3 : vector<4xf8E4M3> to vector<4xf32>
+          %p_g3 = vector.mulf %xf_g3, %wg : vector<4xf32>
+          %xs_g3 = view.load %xsview[%tok3, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_g3 = scalar.mulf %xs_g3, %wsg : f32
+          %fv_g3 = vector.splat %f_g3 : vector<4xf32>
+          %s_g3 = vector.mulf %p_g3, %fv_g3 : vector<4xf32>
+          %ngi3 = vector.addf %s3, %s_g3 : vector<4xf32>
+          scf.yield %ngi3 : vector<4xf32>
+        } else {
+          scf.yield %s3 : vector<4xf32>
+        }
+        %ng4 = scf.if %has4 -> (vector<4xf32>) {
+          %xv_g4 = vector.load %xview[%tok4, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_g4 = vector.extf %xv_g4 : vector<4xf8E4M3> to vector<4xf32>
+          %p_g4 = vector.mulf %xf_g4, %wg : vector<4xf32>
+          %xs_g4 = view.load %xsview[%tok4, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_g4 = scalar.mulf %xs_g4, %wsg : f32
+          %fv_g4 = vector.splat %f_g4 : vector<4xf32>
+          %s_g4 = vector.mulf %p_g4, %fv_g4 : vector<4xf32>
+          %ngi4 = vector.addf %s4, %s_g4 : vector<4xf32>
+          scf.yield %ngi4 : vector<4xf32>
+        } else {
+          scf.yield %s4 : vector<4xf32>
+        }
+        %ng5 = scf.if %has5 -> (vector<4xf32>) {
+          %xv_g5 = vector.load %xview[%tok5, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_g5 = vector.extf %xv_g5 : vector<4xf8E4M3> to vector<4xf32>
+          %p_g5 = vector.mulf %xf_g5, %wg : vector<4xf32>
+          %xs_g5 = view.load %xsview[%tok5, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_g5 = scalar.mulf %xs_g5, %wsg : f32
+          %fv_g5 = vector.splat %f_g5 : vector<4xf32>
+          %s_g5 = vector.mulf %p_g5, %fv_g5 : vector<4xf32>
+          %ngi5 = vector.addf %s5, %s_g5 : vector<4xf32>
+          scf.yield %ngi5 : vector<4xf32>
+        } else {
+          scf.yield %s5 : vector<4xf32>
+        }
+        %ng6 = scf.if %has6 -> (vector<4xf32>) {
+          %xv_g6 = vector.load %xview[%tok6, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_g6 = vector.extf %xv_g6 : vector<4xf8E4M3> to vector<4xf32>
+          %p_g6 = vector.mulf %xf_g6, %wg : vector<4xf32>
+          %xs_g6 = view.load %xsview[%tok6, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_g6 = scalar.mulf %xs_g6, %wsg : f32
+          %fv_g6 = vector.splat %f_g6 : vector<4xf32>
+          %s_g6 = vector.mulf %p_g6, %fv_g6 : vector<4xf32>
+          %ngi6 = vector.addf %s6, %s_g6 : vector<4xf32>
+          scf.yield %ngi6 : vector<4xf32>
+        } else {
+          scf.yield %s6 : vector<4xf32>
+        }
+        %ng7 = scf.if %has7 -> (vector<4xf32>) {
+          %xv_g7 = vector.load %xview[%tok7, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_g7 = vector.extf %xv_g7 : vector<4xf8E4M3> to vector<4xf32>
+          %p_g7 = vector.mulf %xf_g7, %wg : vector<4xf32>
+          %xs_g7 = view.load %xsview[%tok7, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_g7 = scalar.mulf %xs_g7, %wsg : f32
+          %fv_g7 = vector.splat %f_g7 : vector<4xf32>
+          %s_g7 = vector.mulf %p_g7, %fv_g7 : vector<4xf32>
+          %ngi7 = vector.addf %s7, %s_g7 : vector<4xf32>
+          scf.yield %ngi7 : vector<4xf32>
+        } else {
+          scf.yield %s7 : vector<4xf32>
+        }
+        scf.yield %ng0, %ng1, %ng2, %ng3, %ng4, %ng5, %ng6, %ng7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
+      }
+      %pg0 = vector.reduce<addf> %g0, %c0f : vector<4xf32>, f32
+      %gs0 = kernel.subgroup.reduce<addf> %pg0 : f32
+      %pg1 = vector.reduce<addf> %g1, %c0f : vector<4xf32>, f32
+      %gs1 = kernel.subgroup.reduce<addf> %pg1 : f32
+      %gs2 = scf.if %has2 -> (f32) {
+        %pg2 = vector.reduce<addf> %g2, %c0f : vector<4xf32>, f32
+        %r2 = kernel.subgroup.reduce<addf> %pg2 : f32
+        scf.yield %r2 : f32
+      } else {
+        scf.yield %c0f : f32
+      }
+      %gs3 = scf.if %has3 -> (f32) {
+        %pg3 = vector.reduce<addf> %g3, %c0f : vector<4xf32>, f32
+        %r3 = kernel.subgroup.reduce<addf> %pg3 : f32
+        scf.yield %r3 : f32
+      } else {
+        scf.yield %c0f : f32
+      }
+      %gs4 = scf.if %has4 -> (f32) {
+        %pg4 = vector.reduce<addf> %g4, %c0f : vector<4xf32>, f32
+        %r4 = kernel.subgroup.reduce<addf> %pg4 : f32
+        scf.yield %r4 : f32
+      } else {
+        scf.yield %c0f : f32
+      }
+      %gs5 = scf.if %has5 -> (f32) {
+        %pg5 = vector.reduce<addf> %g5, %c0f : vector<4xf32>, f32
+        %r5 = kernel.subgroup.reduce<addf> %pg5 : f32
+        scf.yield %r5 : f32
+      } else {
+        scf.yield %c0f : f32
+      }
+      %gs6 = scf.if %has6 -> (f32) {
+        %pg6 = vector.reduce<addf> %g6, %c0f : vector<4xf32>, f32
+        %r6 = kernel.subgroup.reduce<addf> %pg6 : f32
+        scf.yield %r6 : f32
+      } else {
+        scf.yield %c0f : f32
+      }
+      %gs7 = scf.if %has7 -> (f32) {
+        %pg7 = vector.reduce<addf> %g7, %c0f : vector<4xf32>, f32
+        %r7 = kernel.subgroup.reduce<addf> %pg7 : f32
+        scf.yield %r7 : f32
+      } else {
+        scf.yield %c0f : f32
+      }
+      %u0, %u1, %u2, %u3, %u4, %u5, %u6, %u7 = scf.for %b = [%c0 to %c16 step %c1](%s0 = %v0f4 : vector<4xf32>, %s1 = %v0f4 : vector<4xf32>, %s2 = %v0f4 : vector<4xf32>, %s3 = %v0f4 : vector<4xf32>, %s4 = %v0f4 : vector<4xf32>, %s5 = %v0f4 : vector<4xf32>, %s6 = %v0f4 : vector<4xf32>, %s7 = %v0f4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+        %b_ok = index.assume %b [range(%b, 0, 15)] : index
+        %kchannel0 = index.madd %b_ok, %c128, %within : index
+        %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 2044)] : index
+        %wuq = vector.load %u_mat[%channel, %kchannel] : view<512x2048xf8E4M3> -> vector<4xf8E4M3>
+        %wu = vector.extf %wuq : vector<4xf8E4M3> to vector<4xf32>
+        %wsu0 = view.load %u_sc[%rowblock, %b_ok] : view<4x16xbf16> -> bf16
+        %wsu = scalar.extf %wsu0 : bf16 to f32
+
+        %xv_u0 = vector.load %xview[%tok0, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+        %xf_u0 = vector.extf %xv_u0 : vector<4xf8E4M3> to vector<4xf32>
+        %p_u0 = vector.mulf %xf_u0, %wu : vector<4xf32>
+        %xs_u0 = view.load %xsview[%tok0, %b_ok] : view<[%capacity]x16xf32> -> f32
+        %f_u0 = scalar.mulf %xs_u0, %wsu : f32
+        %fv_u0 = vector.splat %f_u0 : vector<4xf32>
+        %s_u0 = vector.mulf %p_u0, %fv_u0 : vector<4xf32>
+        %nu0 = vector.addf %s0, %s_u0 : vector<4xf32>
+        %xv_u1 = vector.load %xview[%tok1, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+        %xf_u1 = vector.extf %xv_u1 : vector<4xf8E4M3> to vector<4xf32>
+        %p_u1 = vector.mulf %xf_u1, %wu : vector<4xf32>
+        %xs_u1 = view.load %xsview[%tok1, %b_ok] : view<[%capacity]x16xf32> -> f32
+        %f_u1 = scalar.mulf %xs_u1, %wsu : f32
+        %fv_u1 = vector.splat %f_u1 : vector<4xf32>
+        %s_u1 = vector.mulf %p_u1, %fv_u1 : vector<4xf32>
+        %nu1 = vector.addf %s1, %s_u1 : vector<4xf32>
+        %nu2 = scf.if %has2 -> (vector<4xf32>) {
+          %xv_u2 = vector.load %xview[%tok2, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_u2 = vector.extf %xv_u2 : vector<4xf8E4M3> to vector<4xf32>
+          %p_u2 = vector.mulf %xf_u2, %wu : vector<4xf32>
+          %xs_u2 = view.load %xsview[%tok2, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_u2 = scalar.mulf %xs_u2, %wsu : f32
+          %fv_u2 = vector.splat %f_u2 : vector<4xf32>
+          %s_u2 = vector.mulf %p_u2, %fv_u2 : vector<4xf32>
+          %nui2 = vector.addf %s2, %s_u2 : vector<4xf32>
+          scf.yield %nui2 : vector<4xf32>
+        } else {
+          scf.yield %s2 : vector<4xf32>
+        }
+        %nu3 = scf.if %has3 -> (vector<4xf32>) {
+          %xv_u3 = vector.load %xview[%tok3, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_u3 = vector.extf %xv_u3 : vector<4xf8E4M3> to vector<4xf32>
+          %p_u3 = vector.mulf %xf_u3, %wu : vector<4xf32>
+          %xs_u3 = view.load %xsview[%tok3, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_u3 = scalar.mulf %xs_u3, %wsu : f32
+          %fv_u3 = vector.splat %f_u3 : vector<4xf32>
+          %s_u3 = vector.mulf %p_u3, %fv_u3 : vector<4xf32>
+          %nui3 = vector.addf %s3, %s_u3 : vector<4xf32>
+          scf.yield %nui3 : vector<4xf32>
+        } else {
+          scf.yield %s3 : vector<4xf32>
+        }
+        %nu4 = scf.if %has4 -> (vector<4xf32>) {
+          %xv_u4 = vector.load %xview[%tok4, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_u4 = vector.extf %xv_u4 : vector<4xf8E4M3> to vector<4xf32>
+          %p_u4 = vector.mulf %xf_u4, %wu : vector<4xf32>
+          %xs_u4 = view.load %xsview[%tok4, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_u4 = scalar.mulf %xs_u4, %wsu : f32
+          %fv_u4 = vector.splat %f_u4 : vector<4xf32>
+          %s_u4 = vector.mulf %p_u4, %fv_u4 : vector<4xf32>
+          %nui4 = vector.addf %s4, %s_u4 : vector<4xf32>
+          scf.yield %nui4 : vector<4xf32>
+        } else {
+          scf.yield %s4 : vector<4xf32>
+        }
+        %nu5 = scf.if %has5 -> (vector<4xf32>) {
+          %xv_u5 = vector.load %xview[%tok5, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_u5 = vector.extf %xv_u5 : vector<4xf8E4M3> to vector<4xf32>
+          %p_u5 = vector.mulf %xf_u5, %wu : vector<4xf32>
+          %xs_u5 = view.load %xsview[%tok5, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_u5 = scalar.mulf %xs_u5, %wsu : f32
+          %fv_u5 = vector.splat %f_u5 : vector<4xf32>
+          %s_u5 = vector.mulf %p_u5, %fv_u5 : vector<4xf32>
+          %nui5 = vector.addf %s5, %s_u5 : vector<4xf32>
+          scf.yield %nui5 : vector<4xf32>
+        } else {
+          scf.yield %s5 : vector<4xf32>
+        }
+        %nu6 = scf.if %has6 -> (vector<4xf32>) {
+          %xv_u6 = vector.load %xview[%tok6, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_u6 = vector.extf %xv_u6 : vector<4xf8E4M3> to vector<4xf32>
+          %p_u6 = vector.mulf %xf_u6, %wu : vector<4xf32>
+          %xs_u6 = view.load %xsview[%tok6, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_u6 = scalar.mulf %xs_u6, %wsu : f32
+          %fv_u6 = vector.splat %f_u6 : vector<4xf32>
+          %s_u6 = vector.mulf %p_u6, %fv_u6 : vector<4xf32>
+          %nui6 = vector.addf %s6, %s_u6 : vector<4xf32>
+          scf.yield %nui6 : vector<4xf32>
+        } else {
+          scf.yield %s6 : vector<4xf32>
+        }
+        %nu7 = scf.if %has7 -> (vector<4xf32>) {
+          %xv_u7 = vector.load %xview[%tok7, %kchannel] : view<[%capacity]x2048xf8E4M3> -> vector<4xf8E4M3>
+          %xf_u7 = vector.extf %xv_u7 : vector<4xf8E4M3> to vector<4xf32>
+          %p_u7 = vector.mulf %xf_u7, %wu : vector<4xf32>
+          %xs_u7 = view.load %xsview[%tok7, %b_ok] : view<[%capacity]x16xf32> -> f32
+          %f_u7 = scalar.mulf %xs_u7, %wsu : f32
+          %fv_u7 = vector.splat %f_u7 : vector<4xf32>
+          %s_u7 = vector.mulf %p_u7, %fv_u7 : vector<4xf32>
+          %nui7 = vector.addf %s7, %s_u7 : vector<4xf32>
+          scf.yield %nui7 : vector<4xf32>
+        } else {
+          scf.yield %s7 : vector<4xf32>
+        }
+        scf.yield %nu0, %nu1, %nu2, %nu3, %nu4, %nu5, %nu6, %nu7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
+      }
+      %pu0 = vector.reduce<addf> %u0, %c0f : vector<4xf32>, f32
+      %us0 = kernel.subgroup.reduce<addf> %pu0 : f32
+      %ng0 = scalar.negf %gs0 : f32
+      %ex0 = scalar.expf<afn> %ng0 : f32
+      %den0 = scalar.addf %c1f, %ex0 : f32
+      %silu0 = scalar.divf %gs0, %den0 : f32
+      %prod0 = scalar.mulf %silu0, %us0 : f32
+      %packed0 = scalar.fptrunc %prod0 : f32 to bf16
+      view.store %packed0, %hview[%route0, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      %pu1 = vector.reduce<addf> %u1, %c0f : vector<4xf32>, f32
+      %us1 = kernel.subgroup.reduce<addf> %pu1 : f32
+      %ng1 = scalar.negf %gs1 : f32
+      %ex1 = scalar.expf<afn> %ng1 : f32
+      %den1 = scalar.addf %c1f, %ex1 : f32
+      %silu1 = scalar.divf %gs1, %den1 : f32
+      %prod1 = scalar.mulf %silu1, %us1 : f32
+      %packed1 = scalar.fptrunc %prod1 : f32 to bf16
+      view.store %packed1, %hview[%route1, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      scf.if %has2 {
+        %pu2 = vector.reduce<addf> %u2, %c0f : vector<4xf32>, f32
+        %us2 = kernel.subgroup.reduce<addf> %pu2 : f32
+        %ng2 = scalar.negf %gs2 : f32
+        %ex2 = scalar.expf<afn> %ng2 : f32
+        %den2 = scalar.addf %c1f, %ex2 : f32
+        %silu2 = scalar.divf %gs2, %den2 : f32
+        %prod2 = scalar.mulf %silu2, %us2 : f32
+        %packed2 = scalar.fptrunc %prod2 : f32 to bf16
+        view.store %packed2, %hview[%route2, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      }
+      scf.if %has3 {
+        %pu3 = vector.reduce<addf> %u3, %c0f : vector<4xf32>, f32
+        %us3 = kernel.subgroup.reduce<addf> %pu3 : f32
+        %ng3 = scalar.negf %gs3 : f32
+        %ex3 = scalar.expf<afn> %ng3 : f32
+        %den3 = scalar.addf %c1f, %ex3 : f32
+        %silu3 = scalar.divf %gs3, %den3 : f32
+        %prod3 = scalar.mulf %silu3, %us3 : f32
+        %packed3 = scalar.fptrunc %prod3 : f32 to bf16
+        view.store %packed3, %hview[%route3, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      }
+      scf.if %has4 {
+        %pu4 = vector.reduce<addf> %u4, %c0f : vector<4xf32>, f32
+        %us4 = kernel.subgroup.reduce<addf> %pu4 : f32
+        %ng4 = scalar.negf %gs4 : f32
+        %ex4 = scalar.expf<afn> %ng4 : f32
+        %den4 = scalar.addf %c1f, %ex4 : f32
+        %silu4 = scalar.divf %gs4, %den4 : f32
+        %prod4 = scalar.mulf %silu4, %us4 : f32
+        %packed4 = scalar.fptrunc %prod4 : f32 to bf16
+        view.store %packed4, %hview[%route4, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      }
+      scf.if %has5 {
+        %pu5 = vector.reduce<addf> %u5, %c0f : vector<4xf32>, f32
+        %us5 = kernel.subgroup.reduce<addf> %pu5 : f32
+        %ng5 = scalar.negf %gs5 : f32
+        %ex5 = scalar.expf<afn> %ng5 : f32
+        %den5 = scalar.addf %c1f, %ex5 : f32
+        %silu5 = scalar.divf %gs5, %den5 : f32
+        %prod5 = scalar.mulf %silu5, %us5 : f32
+        %packed5 = scalar.fptrunc %prod5 : f32 to bf16
+        view.store %packed5, %hview[%route5, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      }
+      scf.if %has6 {
+        %pu6 = vector.reduce<addf> %u6, %c0f : vector<4xf32>, f32
+        %us6 = kernel.subgroup.reduce<addf> %pu6 : f32
+        %ng6 = scalar.negf %gs6 : f32
+        %ex6 = scalar.expf<afn> %ng6 : f32
+        %den6 = scalar.addf %c1f, %ex6 : f32
+        %silu6 = scalar.divf %gs6, %den6 : f32
+        %prod6 = scalar.mulf %silu6, %us6 : f32
+        %packed6 = scalar.fptrunc %prod6 : f32 to bf16
+        view.store %packed6, %hview[%route6, %channel] : bf16, view<[%route_capacity]x512xbf16>
+      }
+      scf.if %has7 {
+        %pu7 = vector.reduce<addf> %u7, %c0f : vector<4xf32>, f32
+        %us7 = kernel.subgroup.reduce<addf> %pu7 : f32
+        %ng7 = scalar.negf %gs7 : f32
+        %ex7 = scalar.expf<afn> %ng7 : f32
+        %den7 = scalar.addf %c1f, %ex7 : f32
+        %silu7 = scalar.divf %gs7, %den7 : f32
+        %prod7 = scalar.mulf %silu7, %us7 : f32
+        %packed7 = scalar.fptrunc %prod7 : f32 to bf16
+        view.store %packed7, %hview[%route7, %channel] : bf16, view<[%route_capacity]x512xbf16>
       }
     }
   }
   kernel.return
 }
 
-// Down projection: 512 -> 2048 for each route row.
+// Down projection: 512 -> 2048 for each route row. One warp owns one output
+// channel and reuses each weight fragment across the live routes in the
+// record; single-route decode records keep a scalar fast path.
 kernel.def @qwen_coder_expert_down(%work_count: index) requires [#target.subgroup.size<32>] {
   %c1 = index.constant 1 : index
   %capacity = config.get @flash_next.token_count : index
@@ -194,15 +586,21 @@ kernel.def @qwen_coder_expert_down(%work_count: index) requires [#target.subgrou
   %token_value = index.cast %word : i32 to index
   %tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
   %c10 = index.constant 10 : index
-  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
   %c512 = index.constant 512 : index
   %c2048 = index.constant 2048 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
+  %c7 = index.constant 7 : index
   %c1top = index.constant 1 : index
   %route_capacity = index.mul %capacity, %c10 : index
   %last_token = index.sub %capacity, %c1top : index
   %last_route = index.sub %route_capacity, %c1top : index
   %routes = index.mul %tokens, %c10 : index
-  %full_records = index.div %routes, %c4 : index
+  %full_records = index.div %routes, %c8 : index
   %population = index.add %full_records, %c512 : index
   %smaller = index.cmp ult, %routes, %population : index
   %record_max0 = scf.select %smaller, %routes, %population : index
@@ -212,7 +610,7 @@ kernel.def @qwen_coder_expert_down(%work_count: index) requires [#target.subgrou
   %task_value = index.cast %task_word : i32 to index
   %record_count = index.assume %task_value [range(%task_value, 0, %record_max)] : index
   %record_origin = index.constant 4 : offset
-  %records = buffer.view %tasks[%record_origin] : buffer -> view<327680x6xi32>
+  %records = buffer.view %tasks[%record_origin] : buffer -> view<327680x10xi32>
   %total = index.mul %record_count, %c2048 : index
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
@@ -220,9 +618,9 @@ kernel.def @qwen_coder_expert_down(%work_count: index) requires [#target.subgrou
   %wave_ok = index.assume %wave [range(%wave, 0, 7)] : index
   %lane = kernel.subgroup.lane.id : index
   %lane_ok = index.assume %lane [range(%lane, 0, 31)] : index
-  %c8 = index.constant 8 : index
-  %global = index.madd %worker, %c8, %wave_ok : index
-  %stride = index.mul %workers, %c8 : index
+  %c8w = index.constant 8 : index
+  %global = index.madd %worker, %c8w, %wave_ok : index
+  %stride = index.mul %workers, %c8w : index
   %xview = buffer.view %xcodes[%origin] : buffer -> view<[%route_capacity]x512xf8E4M3>
   %xsview = buffer.view %xscales[%origin] : buffer -> view<[%route_capacity]x4xf32>
   %oview = buffer.view %output[%origin] : buffer -> view<[%route_capacity]x2048xbf16>
@@ -242,13 +640,16 @@ kernel.def @qwen_coder_expert_down(%work_count: index) requires [#target.subgrou
     %channel0 = index.rem %work, %c2048 : index
     %task = index.assume %task0 [range(%task0, 0, 327679)] : index
     %channel = index.assume %channel0 [range(%channel0, 0, 2047)] : index
-    %slot_word = view.load %records[%task, 0] : view<327680x6xi32> -> i32
-    %live_word = view.load %records[%task, 1] : view<327680x6xi32> -> i32
+    %slot_word = view.load %records[%task, 0] : view<327680x10xi32> -> i32
+    %live_word = view.load %records[%task, 1] : view<327680x10xi32> -> i32
     %slot_value0 = index.cast %slot_word : i32 to index
     %live_value0 = index.cast %live_word : i32 to index
     %slot_value = index.assume %slot_value0 [range(%slot_value0, 0, 511)] : index
-    %live = index.assume %live_value0 [range(%live_value0, 1, 4)] : index
-    %routes_vec = vector.load %records[%task, 2] : view<327680x6xi32> -> vector<4xi32>
+    %live = index.assume %live_value0 [range(%live_value0, 1, 8)] : index
+
+    %rw0 = view.load %records[%task, 2] : view<327680x10xi32> -> i32
+    %route0_value = index.cast %rw0 : i32 to index
+    %route0 = index.assume %route0_value [range(%route0_value, 0, %last_route)] : index
     %separated = index.cmp ult, %split, %slots : index
     %suffix = index.cmp uge, %slot_value, %split : index
     %temporary = scalar.andi %separated, %suffix : i1
@@ -265,34 +666,209 @@ kernel.def @qwen_coder_expert_down(%work_count: index) requires [#target.subgrou
     %rowblock0 = index.div %channel, %c128 : index
     %rowblock = index.assume %rowblock0 [range(%rowblock0, 0, 15)] : index
     %within = index.mul %lane_ok, %c4 : index
-    scf.for %r = [%c0 to %c4 step %c1] unroll {
-      %active = index.cmp ult, %r, %live : index
-      scf.if %active {
-        %route_word = vector.extract %routes_vec[%r] : vector<4xi32> -> i32
-        %route0 = index.cast %route_word : i32 to index
-        %route = index.assume %route0 [range(%route0, 0, %last_route)] : index
-        %dsum = scf.for %b = [%c0 to %c4 step %c1](%dacc = %v0f4 : vector<4xf32>) -> (vector<4xf32>) {
-          %b_ok = index.assume %b [range(%b, 0, 3)] : index
-          %kchannel0 = index.madd %b_ok, %c128, %within : index
-          %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 508)] : index
-          %wdq = vector.load %d_mat[%channel, %kchannel] : view<2048x512xf8E4M3> -> vector<4xf8E4M3>
-          %wd = vector.extf %wdq : vector<4xf8E4M3> to vector<4xf32>
-          %xq = vector.load %xview[%route, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
-          %xf = vector.extf %xq : vector<4xf8E4M3> to vector<4xf32>
-          %pd = vector.mulf %xf, %wd : vector<4xf32>
-          %wsd0 = view.load %d_sc[%rowblock, %b_ok] : view<16x4xbf16> -> bf16
-          %wsd = scalar.extf %wsd0 : bf16 to f32
-          %xs = view.load %xsview[%route, %b_ok] : view<[%route_capacity]x4xf32> -> f32
-          %factor = scalar.mulf %xs, %wsd : f32
-          %fv = vector.splat %factor : vector<4xf32>
-          %scaled = vector.mulf %pd, %fv : vector<4xf32>
-          %next = vector.addf %dacc, %scaled : vector<4xf32>
-          scf.yield %next : vector<4xf32>
+    %single = index.cmp eq, %live, %c1 : index
+    scf.if %single {
+
+      %d0 = scf.for %b = [%c0 to %c4 step %c1](%ds = %v0f4 : vector<4xf32>) -> (vector<4xf32>) {
+        %b_ok = index.assume %b [range(%b, 0, 3)] : index
+        %kchannel0 = index.madd %b_ok, %c128, %within : index
+        %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 508)] : index
+        %wdq = vector.load %d_mat[%channel, %kchannel] : view<2048x512xf8E4M3> -> vector<4xf8E4M3>
+        %wd = vector.extf %wdq : vector<4xf8E4M3> to vector<4xf32>
+        %wsd0 = view.load %d_sc[%rowblock, %b_ok] : view<16x4xbf16> -> bf16
+        %wsd = scalar.extf %wsd0 : bf16 to f32
+        %xv_s = vector.load %xview[%route0, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+        %xf_s = vector.extf %xv_s : vector<4xf8E4M3> to vector<4xf32>
+        %p_s = vector.mulf %xf_s, %wd : vector<4xf32>
+        %xs_s = view.load %xsview[%route0, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+        %f_s = scalar.mulf %xs_s, %wsd : f32
+        %fv_s = vector.splat %f_s : vector<4xf32>
+        %s_s = vector.mulf %p_s, %fv_s : vector<4xf32>
+        %nd = vector.addf %ds, %s_s : vector<4xf32>
+        scf.yield %nd : vector<4xf32>
+      }
+      %pd0 = vector.reduce<addf> %d0, %c0f : vector<4xf32>, f32
+      %vr0 = kernel.subgroup.reduce<addf> %pd0 : f32
+      %packed0 = scalar.fptrunc %vr0 : f32 to bf16
+      view.store %packed0, %oview[%route0, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+    } else {
+
+      %rw1 = view.load %records[%task, 3] : view<327680x10xi32> -> i32
+      %route1_value = index.cast %rw1 : i32 to index
+      %route1 = index.assume %route1_value [range(%route1_value, 0, %last_route)] : index
+      %rw2 = view.load %records[%task, 4] : view<327680x10xi32> -> i32
+      %route2_value = index.cast %rw2 : i32 to index
+      %route2 = index.assume %route2_value [range(%route2_value, 0, %last_route)] : index
+      %rw3 = view.load %records[%task, 5] : view<327680x10xi32> -> i32
+      %route3_value = index.cast %rw3 : i32 to index
+      %route3 = index.assume %route3_value [range(%route3_value, 0, %last_route)] : index
+      %rw4 = view.load %records[%task, 6] : view<327680x10xi32> -> i32
+      %route4_value = index.cast %rw4 : i32 to index
+      %route4 = index.assume %route4_value [range(%route4_value, 0, %last_route)] : index
+      %rw5 = view.load %records[%task, 7] : view<327680x10xi32> -> i32
+      %route5_value = index.cast %rw5 : i32 to index
+      %route5 = index.assume %route5_value [range(%route5_value, 0, %last_route)] : index
+      %rw6 = view.load %records[%task, 8] : view<327680x10xi32> -> i32
+      %route6_value = index.cast %rw6 : i32 to index
+      %route6 = index.assume %route6_value [range(%route6_value, 0, %last_route)] : index
+      %rw7 = view.load %records[%task, 9] : view<327680x10xi32> -> i32
+      %route7_value = index.cast %rw7 : i32 to index
+      %route7 = index.assume %route7_value [range(%route7_value, 0, %last_route)] : index
+      %has2 = index.cmp uge, %live, %c3 : index
+      %has3 = index.cmp uge, %live, %c4 : index
+      %has4 = index.cmp uge, %live, %c5 : index
+      %has5 = index.cmp uge, %live, %c6 : index
+      %has6 = index.cmp uge, %live, %c7 : index
+      %has7 = index.cmp uge, %live, %c8 : index
+
+      %d0, %d1, %d2, %d3, %d4, %d5, %d6, %d7 = scf.for %b = [%c0 to %c4 step %c1](%ds0 = %v0f4 : vector<4xf32>, %ds1 = %v0f4 : vector<4xf32>, %ds2 = %v0f4 : vector<4xf32>, %ds3 = %v0f4 : vector<4xf32>, %ds4 = %v0f4 : vector<4xf32>, %ds5 = %v0f4 : vector<4xf32>, %ds6 = %v0f4 : vector<4xf32>, %ds7 = %v0f4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+        %b_ok = index.assume %b [range(%b, 0, 3)] : index
+        %kchannel0 = index.madd %b_ok, %c128, %within : index
+        %kchannel = index.assume %kchannel0 [range(%kchannel0, 0, 508)] : index
+        %wdq = vector.load %d_mat[%channel, %kchannel] : view<2048x512xf8E4M3> -> vector<4xf8E4M3>
+        %wd = vector.extf %wdq : vector<4xf8E4M3> to vector<4xf32>
+        %wsd0 = view.load %d_sc[%rowblock, %b_ok] : view<16x4xbf16> -> bf16
+        %wsd = scalar.extf %wsd0 : bf16 to f32
+
+        %xv_r0 = vector.load %xview[%route0, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+        %xf_r0 = vector.extf %xv_r0 : vector<4xf8E4M3> to vector<4xf32>
+        %p_r0 = vector.mulf %xf_r0, %wd : vector<4xf32>
+        %xs_r0 = view.load %xsview[%route0, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+        %f_r0 = scalar.mulf %xs_r0, %wsd : f32
+        %fv_r0 = vector.splat %f_r0 : vector<4xf32>
+        %s_r0 = vector.mulf %p_r0, %fv_r0 : vector<4xf32>
+        %nd0 = vector.addf %ds0, %s_r0 : vector<4xf32>
+        %xv_r1 = vector.load %xview[%route1, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+        %xf_r1 = vector.extf %xv_r1 : vector<4xf8E4M3> to vector<4xf32>
+        %p_r1 = vector.mulf %xf_r1, %wd : vector<4xf32>
+        %xs_r1 = view.load %xsview[%route1, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+        %f_r1 = scalar.mulf %xs_r1, %wsd : f32
+        %fv_r1 = vector.splat %f_r1 : vector<4xf32>
+        %s_r1 = vector.mulf %p_r1, %fv_r1 : vector<4xf32>
+        %nd1 = vector.addf %ds1, %s_r1 : vector<4xf32>
+        %nd2 = scf.if %has2 -> (vector<4xf32>) {
+          %xv_r2 = vector.load %xview[%route2, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf_r2 = vector.extf %xv_r2 : vector<4xf8E4M3> to vector<4xf32>
+          %p_r2 = vector.mulf %xf_r2, %wd : vector<4xf32>
+          %xs_r2 = view.load %xsview[%route2, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %f_r2 = scalar.mulf %xs_r2, %wsd : f32
+          %fv_r2 = vector.splat %f_r2 : vector<4xf32>
+          %s_r2 = vector.mulf %p_r2, %fv_r2 : vector<4xf32>
+          %ndi2 = vector.addf %ds2, %s_r2 : vector<4xf32>
+          scf.yield %ndi2 : vector<4xf32>
+        } else {
+          scf.yield %ds2 : vector<4xf32>
         }
-        %pdr = vector.reduce<addf> %dsum, %c0f : vector<4xf32>, f32
-        %value = kernel.subgroup.reduce<addf> %pdr : f32
-        %packed = scalar.fptrunc %value : f32 to bf16
-        view.store %packed, %oview[%route, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+        %nd3 = scf.if %has3 -> (vector<4xf32>) {
+          %xv_r3 = vector.load %xview[%route3, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf_r3 = vector.extf %xv_r3 : vector<4xf8E4M3> to vector<4xf32>
+          %p_r3 = vector.mulf %xf_r3, %wd : vector<4xf32>
+          %xs_r3 = view.load %xsview[%route3, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %f_r3 = scalar.mulf %xs_r3, %wsd : f32
+          %fv_r3 = vector.splat %f_r3 : vector<4xf32>
+          %s_r3 = vector.mulf %p_r3, %fv_r3 : vector<4xf32>
+          %ndi3 = vector.addf %ds3, %s_r3 : vector<4xf32>
+          scf.yield %ndi3 : vector<4xf32>
+        } else {
+          scf.yield %ds3 : vector<4xf32>
+        }
+        %nd4 = scf.if %has4 -> (vector<4xf32>) {
+          %xv_r4 = vector.load %xview[%route4, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf_r4 = vector.extf %xv_r4 : vector<4xf8E4M3> to vector<4xf32>
+          %p_r4 = vector.mulf %xf_r4, %wd : vector<4xf32>
+          %xs_r4 = view.load %xsview[%route4, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %f_r4 = scalar.mulf %xs_r4, %wsd : f32
+          %fv_r4 = vector.splat %f_r4 : vector<4xf32>
+          %s_r4 = vector.mulf %p_r4, %fv_r4 : vector<4xf32>
+          %ndi4 = vector.addf %ds4, %s_r4 : vector<4xf32>
+          scf.yield %ndi4 : vector<4xf32>
+        } else {
+          scf.yield %ds4 : vector<4xf32>
+        }
+        %nd5 = scf.if %has5 -> (vector<4xf32>) {
+          %xv_r5 = vector.load %xview[%route5, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf_r5 = vector.extf %xv_r5 : vector<4xf8E4M3> to vector<4xf32>
+          %p_r5 = vector.mulf %xf_r5, %wd : vector<4xf32>
+          %xs_r5 = view.load %xsview[%route5, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %f_r5 = scalar.mulf %xs_r5, %wsd : f32
+          %fv_r5 = vector.splat %f_r5 : vector<4xf32>
+          %s_r5 = vector.mulf %p_r5, %fv_r5 : vector<4xf32>
+          %ndi5 = vector.addf %ds5, %s_r5 : vector<4xf32>
+          scf.yield %ndi5 : vector<4xf32>
+        } else {
+          scf.yield %ds5 : vector<4xf32>
+        }
+        %nd6 = scf.if %has6 -> (vector<4xf32>) {
+          %xv_r6 = vector.load %xview[%route6, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf_r6 = vector.extf %xv_r6 : vector<4xf8E4M3> to vector<4xf32>
+          %p_r6 = vector.mulf %xf_r6, %wd : vector<4xf32>
+          %xs_r6 = view.load %xsview[%route6, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %f_r6 = scalar.mulf %xs_r6, %wsd : f32
+          %fv_r6 = vector.splat %f_r6 : vector<4xf32>
+          %s_r6 = vector.mulf %p_r6, %fv_r6 : vector<4xf32>
+          %ndi6 = vector.addf %ds6, %s_r6 : vector<4xf32>
+          scf.yield %ndi6 : vector<4xf32>
+        } else {
+          scf.yield %ds6 : vector<4xf32>
+        }
+        %nd7 = scf.if %has7 -> (vector<4xf32>) {
+          %xv_r7 = vector.load %xview[%route7, %kchannel] : view<[%route_capacity]x512xf8E4M3> -> vector<4xf8E4M3>
+          %xf_r7 = vector.extf %xv_r7 : vector<4xf8E4M3> to vector<4xf32>
+          %p_r7 = vector.mulf %xf_r7, %wd : vector<4xf32>
+          %xs_r7 = view.load %xsview[%route7, %b_ok] : view<[%route_capacity]x4xf32> -> f32
+          %f_r7 = scalar.mulf %xs_r7, %wsd : f32
+          %fv_r7 = vector.splat %f_r7 : vector<4xf32>
+          %s_r7 = vector.mulf %p_r7, %fv_r7 : vector<4xf32>
+          %ndi7 = vector.addf %ds7, %s_r7 : vector<4xf32>
+          scf.yield %ndi7 : vector<4xf32>
+        } else {
+          scf.yield %ds7 : vector<4xf32>
+        }
+        scf.yield %nd0, %nd1, %nd2, %nd3, %nd4, %nd5, %nd6, %nd7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
+      }
+      %pd0 = vector.reduce<addf> %d0, %c0f : vector<4xf32>, f32
+      %vr0 = kernel.subgroup.reduce<addf> %pd0 : f32
+      %packed0 = scalar.fptrunc %vr0 : f32 to bf16
+      view.store %packed0, %oview[%route0, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      %pd1 = vector.reduce<addf> %d1, %c0f : vector<4xf32>, f32
+      %vr1 = kernel.subgroup.reduce<addf> %pd1 : f32
+      %packed1 = scalar.fptrunc %vr1 : f32 to bf16
+      view.store %packed1, %oview[%route1, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      scf.if %has2 {
+        %pd2 = vector.reduce<addf> %d2, %c0f : vector<4xf32>, f32
+        %vr2 = kernel.subgroup.reduce<addf> %pd2 : f32
+        %packed2 = scalar.fptrunc %vr2 : f32 to bf16
+        view.store %packed2, %oview[%route2, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      }
+      scf.if %has3 {
+        %pd3 = vector.reduce<addf> %d3, %c0f : vector<4xf32>, f32
+        %vr3 = kernel.subgroup.reduce<addf> %pd3 : f32
+        %packed3 = scalar.fptrunc %vr3 : f32 to bf16
+        view.store %packed3, %oview[%route3, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      }
+      scf.if %has4 {
+        %pd4 = vector.reduce<addf> %d4, %c0f : vector<4xf32>, f32
+        %vr4 = kernel.subgroup.reduce<addf> %pd4 : f32
+        %packed4 = scalar.fptrunc %vr4 : f32 to bf16
+        view.store %packed4, %oview[%route4, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      }
+      scf.if %has5 {
+        %pd5 = vector.reduce<addf> %d5, %c0f : vector<4xf32>, f32
+        %vr5 = kernel.subgroup.reduce<addf> %pd5 : f32
+        %packed5 = scalar.fptrunc %vr5 : f32 to bf16
+        view.store %packed5, %oview[%route5, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      }
+      scf.if %has6 {
+        %pd6 = vector.reduce<addf> %d6, %c0f : vector<4xf32>, f32
+        %vr6 = kernel.subgroup.reduce<addf> %pd6 : f32
+        %packed6 = scalar.fptrunc %vr6 : f32 to bf16
+        view.store %packed6, %oview[%route6, %channel] : bf16, view<[%route_capacity]x2048xbf16>
+      }
+      scf.if %has7 {
+        %pd7 = vector.reduce<addf> %d7, %c0f : vector<4xf32>, f32
+        %vr7 = kernel.subgroup.reduce<addf> %pd7 : f32
+        %packed7 = scalar.fptrunc %vr7 : f32 to bf16
+        view.store %packed7, %oview[%route7, %channel] : bf16, view<[%route_capacity]x2048xbf16>
       }
     }
   }
