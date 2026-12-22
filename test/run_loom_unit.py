@@ -95,7 +95,7 @@ LIBRARIES = {
     ],
 }
 
-# (test file, library, target, device-backed)
+# (test file, library, target, device-backed[, config overrides])
 TESTS = [
     ("linear_bf16_test.loom", "linear", "amdgpu:gfx11-generic", True),
     ("linear_fp8_test.loom", "linear", "amdgpu:gfx11-generic", True),
@@ -103,6 +103,7 @@ TESTS = [
     ("fusion_test.loom", "fusion", "amdgpu:gfx11-generic", True),
     ("attention_test.loom", "attention", "amdgpu:gfx11-generic", True),
     ("attention_tiled_test.loom", "attention", "amdgpu:gfx11-generic", True),
+    ("kv_block8_test.loom", "attention", "amdgpu:gfx11-generic", True, {"flash_next.pool_capacity": "256"}),
     ("gdn_test.loom", "gdn", "amdgpu:gfx11-generic", True),
     ("experts_test.loom", "experts", "amdgpu:gfx11-generic", True),
     ("experts_numeric_test.loom", "experts", "amdgpu:gfx11-generic", True),
@@ -157,7 +158,7 @@ def main():
     libs = {}
     for name, sources in LIBRARIES.items():
         if selected:
-            needed = {lib for test, lib, _, _ in TESTS if test in selected}
+            needed = {entry[1] for entry in TESTS if entry[0] in selected}
             if name not in needed:
                 continue
         target = "vm:core" if name == "storage" else "amdgpu:gfx11-generic"
@@ -178,7 +179,9 @@ def main():
         libs[name] = output
 
     failed = 0
-    for test, lib, target, device_backed in TESTS:
+    for entry in TESTS:
+        test, lib, target, device_backed = entry[:4]
+        overrides = entry[4] if len(entry) > 4 else {}
         if selected and test not in selected:
             continue
         command = [
@@ -190,7 +193,9 @@ def main():
         if device_backed:
             command += [f"--device={args.device}"]
             for config in DEFAULT_CONFIGS:
-                command.append(f"--config={config}")
+                key = config.split("=", 1)[0]
+                value = overrides.get(key, config.split("=", 1)[1])
+                command.append(f"--config={key}={value}")
         time.sleep(args.delay)
         result = run(command, cwd=ROOT)
         try:

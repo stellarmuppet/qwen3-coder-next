@@ -68,6 +68,8 @@ func.def public @qwen38.storage(%packet_capacity_arg: i64, %feedback_capacity: i
   %c24576o = index.constant 24576 : offset
   %c2146304o = index.constant 2146304 : offset
   %c131072o = index.constant 131072 : offset
+  %c13312o = index.constant 13312 : offset
+  %c851968o = index.constant 851968 : offset
   %c256o = index.constant 256 : offset
   %c64o = index.constant 64 : offset
   %c40o = index.constant 40 : offset
@@ -111,7 +113,10 @@ func.def public @qwen38.storage(%packet_capacity_arg: i64, %feedback_capacity: i
   %with_writers = scalar.addi %owners, %rows : i64
   %state_slots_i64 = scf.select %pinned, %with_writers, %rows : i64
   %state_slots = index.cast %state_slots_i64 : i64 to index
-  %pool_bytes = index.scale %pool_index, %c24576o : index, offset -> offset
+  // Eight-bit block-scaled KV cache: 12 layers x 1088 bytes/token
+  // (1024 signed INT8 codes + 64 bytes of 32-channel BF16 scales), padded to
+  // 13 x 64 KiB per 64-token page so every virtual-mapping range is aligned.
+  %pool_bytes = index.scale %pool_index, %c13312o : index, offset -> offset
   %row_bytes = index.scale %state_slots, %row_stride_final : index, offset -> offset
   %arena_bytes = index.add %pool_bytes, %row_bytes : offset
   // Metadata and output roots.
@@ -180,7 +185,8 @@ func.def public @qwen38.storage(%packet_capacity_arg: i64, %feedback_capacity: i
     view.store %c0_i64, %target[%i, 3] : i64, view<[%row_count]x5xi64>
     view.store %map_base, %target[%i, 4] : i64, view<[%row_count]x5xi64>
   }
-  // Geometry: 8 header words + one 40-byte cache region record.
+  // Geometry: 8 header words + one 40-byte cache region record. The region
+  // has one packed plane whose 64-token block spans all 12 attention layers.
   %geometry_bytes = index.constant 104 : offset
   %geometry = buffer.alloca<private> align(8) %geometry_bytes : buffer
   %gh = buffer.view %geometry[%o0] : buffer -> view<8xi64>
@@ -192,9 +198,7 @@ func.def public @qwen38.storage(%packet_capacity_arg: i64, %feedback_capacity: i
   %slot_origin_i64 = index.cast %slot_origin : offset to i64
   %slot_len_i64 = index.cast %gdn_bytes : offset to i64
   %slot_count_i64 = index.cast %state_slots : index to i64
-  %plane_stride = index.scale %pool_index, %c2048o : index, offset -> offset
-  %plane_stride_i64 = index.cast %plane_stride : offset to i64
-  %page_bytes_i64 = index.cast %c131072o : offset to i64
+  %page_bytes_i64 = index.cast %c851968o : offset to i64
   %c12_i64b = scalar.constant 12 : i64
   %c1_i64b = scalar.constant 1 : i64
   view.store %c64_i64, %gh[0] : i64, view<8xi64>
@@ -207,8 +211,8 @@ func.def public @qwen38.storage(%packet_capacity_arg: i64, %feedback_capacity: i
   view.store %slot_count_i64, %gh[7] : i64, view<8xi64>
   view.store %c1_i64b, %region[0] : i64, view<5xi64>
   view.store %c0_i64, %region[1] : i64, view<5xi64>
-  view.store %c12_i64b, %region[2] : i64, view<5xi64>
-  view.store %plane_stride_i64, %region[3] : i64, view<5xi64>
+  view.store %c1_i64b, %region[2] : i64, view<5xi64>
+  view.store %pool_bytes_i, %region[3] : i64, view<5xi64>
   view.store %page_bytes_i64, %region[4] : i64, view<5xi64>
   func.return %allocations, %views, %target_origins, %draft_origins, %geometry : buffer, buffer, buffer, buffer, buffer
 }

@@ -236,6 +236,41 @@ Kernel-level `loom-benchmark --measure=dispatch_complete` comparison at
 `536.14 -> 29.14 us` (~18.4x); one-token decode at position 4095 `46.41 us`
 for the new pipeline; 384-token prefill `2053.27 -> 291.54 us` (~7.0x).
 
+## Block-scaled 8-bit KV cache
+
+A bake-off of 8-bit KV encodings (`scratch/qwen_tests/kv_quant_bakeoff.py`)
+compared per-head INT8, E4M3, normalized finite E3M4 mini-float, and
+block-scaled INT8 across Gaussian, heavy-tail, channel-outlier, and
+token-scaled distributions. Block-scaled INT8 with 32-channel blocks and BF16
+scales beat E4M3 and E3M4 on attention output error (mean relative L2 0.02415
+vs 0.05366 and 0.02977) and was selected as the production KV format:
+
+- Signed symmetric INT8 codes, `scale = block_absmax / 127`, clamp `[-127,127]`
+- 32-channel blocks, scales stored as BF16
+- Per-token row: `1024 x i8` codes (K h0, K h1, V h0, V h1) followed by
+  `32 x bf16` scales (K h0 blocks, K h1 blocks, V h0 blocks, V h1 blocks) =
+  `1088` bytes
+- Cache page: 64 tokens x 12 attention layers = `835,584` bytes of live data,
+  padded to `851,968` bytes (`13 x 64 KiB`) per page so every elastic virtual
+  mapping range is aligned; one 256K stream is `3.25 GiB` vs `6.0 GiB` BF16
+  (two streams `6.5 GiB` vs `12.0 GiB`)
+- `prepare.loom` geometry now uses one packed cache region over all 12
+  attention layers per 64-token page; `decode.loom` layer offsets are
+  `group * 69,632` bytes within each page
+- `qwen_coder_attn_kv_prepare_block8` computes K/V block absmax with 32-lane
+  subgroup reductions, stores BF16 scales from subgroup leaders, and writes
+  rounded/clamped INT8 codes
+- `qwen_coder_attention_partial_block8` loads code vectors and BF16 block
+  scales, dequantizes into F32 shared K/V tiles, and retains the existing
+  GQA-coalesced split-K online-softmax and merge kernels
+- The original BF16 preparation and attention kernels remain available as
+  unit-test references; production serving uses the block8 path
+
+At 4096-token context and one live token, `loom-benchmark` measured the
+GQA-coalesced attention pipeline at `44.23 us` (BF16 cache) vs `45.02 us`
+(block8 cache), ~1.8% kernel overhead in exchange for half the KV residency
+and traffic.
+
 ## Validation record
 
 Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
@@ -260,17 +295,18 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - Profiling-style throughput on the 289-token tool prompt was ~114 prompt
   tok/s (~2.5 s prefill) and ~31 decode tok/s; short prompts prefill at
   ~90-105 tok/s and decode at ~35-41 tok/s.
-- Kernel unit suite passes 47 `check.case` checks via
+- Kernel unit suite passes 49 `check.case` checks via
   `python3 test/run_loom_unit.py --device=amdgpu://1`: BF16 linear numerics
   and guards, native FP8 linear numerics and guards,
   rmsnorm/swiglu/GDN-gate fused-vs-sequential bitwise checks, embedding/norm/
-  quantization/GDN-layout guards, attention prepare/read/paged-KV guards plus
-  the tiled GQA attention differential across pages and split partitions, GDN
+  quantization/GDN-layout guards, attention prepare/read/paged-KV guards, the
+  tiled GQA attention differential across pages and split partitions, the
+  block-scaled KV preparation/differential tests with exact-end guards, GDN
   convolve/recur/gate guards, routed-expert numeric plus gate/up/down spill
   paths and combine, expert-cache route/fill roundtrip and capacity guards,
   routing, output-row selection, token map, and storage padding. The BF16
-  linear, FP8 linear, fusion, expert numeric, and tiled attention tests also
-  pass with `--sanitizer=access`.
+  linear, FP8 linear, fusion, expert numeric, tiled attention, and block8 KV
+  tests also pass with `--sanitizer=access`.
 - Live server regression check passes via
   `python3 test/prefill_boundary.py --url http://127.0.0.1:18080`:
   prompts of 383, 384, 383, 382, 385, 400, and 500 tokens all complete
@@ -294,10 +330,11 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - `test/smoke_chat.py` and `test/prefill_boundary.py` pass on port 18080 after
   the optimization pass (383, 384, 383, 382, 385, 400, and 500 prompt tokens
   plus post-request chat health).
-- The conservative attention pipeline (GQA-coalesced tiled partial + split-K
-  merge) also passes both scripts, with 226 kernels compiled and no warnings or
-  errors; short-context decode measured ~47.5 output tok/s and 384-token prefill
-  measured ~2.86 s (~134 prompt tok/s) on the test server during this pass.
+- The block-scaled 8-bit KV cache path also passes both scripts, with 226
+  kernels compiled and no warnings or errors, plus a coherent 2048-token
+  chunked prefill; short-context decode measured ~47.9 output tok/s and
+  384-token prefill measured ~2.96 s (~130 prompt tok/s) on the test server
+  during this pass.
 - Device pool after preparation/requests: peak committed
   `43,312,189,440` bytes of the `47,244,640,256`-byte (44 GiB) limit,
   expert-cache storage `38,661,267,456` bytes, and workspace committed
