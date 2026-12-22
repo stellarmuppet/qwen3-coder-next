@@ -38,7 +38,7 @@ from the [hrx-system](https://github.com/ROCm/hrx-system) stack:
 - Dynamic per-token, 128-input-block E4M3 activation quantization with F32
   block scales, matching the native block-W8A8 contract.
 - All 48 routed-expert layers bound in device-visible host RAM with Loom's
-  `prepare.host_parameter`, plus a per-layer device expert cache
+  [`prepare.host_parameter`](program/service/qwen_sparse/prepare.loom#L40), plus a per-layer device expert cache
   (`retained = 256`) and transient spill slots; dense/shared/embedding/head
   weights stay resident on the GPU.
 - GQA-coalesced tiled paged attention with FlashDecoding-style split-K decode,
@@ -51,13 +51,15 @@ from the [hrx-system](https://github.com/ROCm/hrx-system) stack:
   quantization / SwiGLU + quantization epilogues, and concurrent shared/routed
   expert branches.
 - The full Qwen3-Coder non-thinking chat template with XML tool calls.
-- Native Loom text service v2 (`text_*_v2`) contracts for retained sessions,
-  paged KV cache, packed epochs, and sampling.
+- Native Loom [text service v2](https://rocm.github.io/hrx-system/loom/serving/model-documents/)
+  (`text_*_v2`, see [`prepare.loom`](program/service/qwen_sparse/prepare.loom#L230))
+  contracts for retained sessions, paged KV cache, packed epochs, and sampling.
 
 No checkpoint or weight files are committed here. The portable card in
 [`model.json`](model.json) points at the original Hugging Face snapshot by
-origin descriptors; `loom-fetch` (or `loom-serve` on first load) materializes a
-relocatable local card with the weights next to it.
+origin descriptors; [`loom-fetch`](https://rocm.github.io/hrx-system/loom/serving/workflows/fetch-and-serve/)
+(or `loom-serve` on first load) materializes a relocatable local card with the
+weights next to it.
 
 ## How it's laid out
 
