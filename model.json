@@ -273,8 +273,8 @@
             }
           },
           "config": {
-            "qwen_coder.experts.host_layers": 40,
-            "qwen_coder.experts.retained": 128
+            "qwen_coder.experts.host_layers": 48,
+            "qwen_coder.experts.retained": 256
           }
         }
       }
