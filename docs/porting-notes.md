@@ -110,23 +110,28 @@ on device (`retained` experts) and uses transient spill slots for routes beyond
 the retained quota.
 
 Qwen3-Coder-Next-FP8 routed experts occupy 72 GiB for 48 layers (512 experts x
-3 projections x 1,048,704-byte records). The development W7900 reports a
-`67,181,277,184`-byte (`62.57 GiB`) GTT limit, so the served `fp8-paged`
-variant in `model.json` sets `qwen_coder.experts.host_layers = 40` and
-`qwen_coder.experts.retained = 128`:
+3 projections x 1,048,704-byte records). The default W7900 driver exposes a
+`67,181,277,184`-byte (`62.57 GiB`) GTT limit and an equally sized TTM page
+limit, which cannot hold the full 48-layer routed-expert bank. The live
+`fp8-paged` variant therefore requires a matching GTT and TTM limit on the
+kernel command line; the development host uses `amdgpu.gttsize=92160` and
+`ttm.pages_limit=23592960` (both 90 GiB; `pages_limit` is in 4 KiB pages).
+The variant in `model.json` sets `qwen_coder.experts.host_layers = 48` and
+`qwen_coder.experts.retained = 256`:
 
-- host binding (`%cold`): 40 layers x 3 projections x 512 experts =
-  `64,432,373,760` bytes in device-visible host RAM;
-- device binding (`%parameters`): dense/shared/embedding/head weights plus the
-  remaining 8 resident routed-expert layers, `16,034,205,696` reserved bytes;
-- device expert cache: 40 layers x 128 retained experts x 3 projections =
-  `16,108,093,440` bytes in the residual arena;
+- host binding (`%cold`): 48 layers x 3 projections x 512 experts =
+  `77,318,848,512` bytes in device-visible host RAM;
+- device binding (`%parameters`): dense/shared/embedding/head weights,
+  `3,147,730,944` reserved bytes (no device-resident routed layers);
+- device expert cache: 48 layers x 256 retained experts x 3 projections =
+  `38,659,424,256` bytes in the residual arena;
 - prepacked expert records keep E4M3 codes and BF16 block scales verbatim;
   there is no per-token decode or repack.
 
-On hardware with at least 72 GiB of GTT-visible host memory, setting
-`qwen_coder.experts.host_layers = 48` uses the source default and moves all
-routed-expert banks to the host binding. `host_layers` accepts `0..48`.
+`host_layers` accepts `0..48`. On hardware without the raised GTT/TTM limit,
+set `host_layers = 40` and a smaller `retained` quota (for example `128` or
+`192`) so 8 layers stay in the device binding and the device cache fits the
+44 GiB serving pool.
 
 Qwen4-specific PLE, QSA, hyperconnections, and DFlash2 are not carried over.
 The package implements the standard residual flow and Qwen3-Coder chat
@@ -193,11 +198,12 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 
 ## Remaining limits
 
-- The local variant keeps 8 of 48 routed-expert layers device-resident because
-  of the W7900 GTT limit (see above).
+- The full 48-host-layer variant requires matching raised GTT and TTM limits
+  (`amdgpu.gttsize` alone is insufficient on kernels where KFD checks the TTM
+  page limit); see above.
 - Warmup is disk-bound when the checkpoint resides on the SATA archive; the
   development host now symlinks the package to a verified local copy under
   `/home/stella/workspace/checkpoints/` (git-ignored) for faster cold starts,
   while `/archive` remains the durable read-only origin.
 - The `paged-chat` preset uses `prefill_capacity = 384`, `context_capacity =
-  8192`, `rows = 8`, `max_sessions = 8`, and `retained = 128`.
+  8192`, `rows = 8`, `max_sessions = 8`, and `retained = 256`.

@@ -52,7 +52,7 @@ test/                            smoke and boundary checks
 /home/stella/workspace/venvs/hrx-serve/bin/loom-serve \
   --device=amdgpu://1 \
   --pool_backing=elastic \
-  --memory_bytes=40gib \
+  --memory_bytes=44gib \
   --model=model.json \
   --preset=paged-chat \
   --listen=127.0.0.1:18080
@@ -66,13 +66,19 @@ host the package symlinks point at a verified local copy under
 origin. Cold warmup takes roughly 1-2 minutes; the server is idle once warmup
 completes.
 
-The `fp8-paged` variant in `model.json` sets `qwen_coder.experts.host_layers`
-to `40`: the W7900 driver exposes only `62.57 GiB` of GTT-visible host memory,
-which cannot hold the full 48-layer routed-expert bank (`72 GiB`). The 40 host
-layers use `64,432,373,760` bytes of host storage and the remaining 8 resident
-layers use the device pool. The source defaults to `48` for devices with a
-larger GTT limit; changing `host_layers` to `48` gives a fully host-resident
-routed-expert bank.
+The `fp8-paged` variant in `model.json` sets
+`qwen_coder.experts.host_layers = 48` and `qwen_coder.experts.retained = 256`.
+All 48 routed-expert layers occupy `77,318,848,512` bytes (`72.01 GiB`) in
+device-visible host RAM; dense/shared/embedding/head weights stay in the device
+binding, and the device retains up to 256 experts per layer (`~36.0 GiB`).
+
+KFD also accounts host GTT allocations against the TTM page limit, so the
+kernel needs a matching TTM limit as well as a GTT limit. The development host
+uses `amdgpu.gttsize=92160 ttm.pages_limit=23592960` on the kernel command line
+(both 90 GiB). With the default W7900 GTT/TTM limit of `62.57 GiB` the full
+48-layer host bank does not fit; a fallback card can use
+`host_layers = 40` with a smaller `retained` quota and the remaining layers
+device-resident.
 
 ## Validation
 
