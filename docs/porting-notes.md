@@ -255,9 +255,10 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
   `43,312,189,440` bytes of the `47,244,640,256`-byte (44 GiB) limit,
   expert-cache storage `38,661,267,456` bytes, and workspace committed
   `885,460,992` bytes; no elastic pool exhaustion or over-budget events.
-- Steady decode throughput on the test server measured ~46.9-47.6 output
-  tok/s for 128/256-token generations (short-prompt baseline was ~35-41
-  tok/s); a 536-token prompt completed prefill at ~4.46 s (~120 prompt tok/s).
+- Steady decode throughput measured ~42.9-47.6 output tok/s across 128/256-token
+  generations (test server ~46.9-47.6 tok/s; promoted live port 8080 ~42.9-44.9
+  tok/s; short-prompt baseline was ~35-41 tok/s). A 536-token prompt completed
+  prefill at ~4.46 s (~120 prompt tok/s).
 - All 46 unit `check.case` checks pass, and access-sanitized checks pass for
   the BF16, FP8, fused-epilogue, and expert numeric suites.
 
