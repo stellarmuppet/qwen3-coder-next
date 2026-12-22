@@ -37,6 +37,14 @@ LIBRARIES = {
         "program/model/linear.loom",
         "program/model/config.loom",
     ],
+    "fusion": [
+        "program/model/linear.loom",
+        "program/service/qwen_sparse/gdn.loom",
+        "program/service/qwen_sparse/work.loom",
+        "motif/sequence/qwen3_8/span.loom",
+        "motif/tensor/gated_delta.loom",
+        "program/model/config.loom",
+    ],
     "attention": [
         "program/model/attention.loom",
         "program/service/qwen_sparse/pages.loom",
@@ -90,10 +98,13 @@ LIBRARIES = {
 # (test file, library, target, device-backed)
 TESTS = [
     ("linear_bf16_test.loom", "linear", "amdgpu:gfx11-generic", True),
+    ("linear_fp8_test.loom", "linear", "amdgpu:gfx11-generic", True),
     ("linear_guard_test.loom", "linear", "amdgpu:gfx11-generic", True),
+    ("fusion_test.loom", "fusion", "amdgpu:gfx11-generic", True),
     ("attention_test.loom", "attention", "amdgpu:gfx11-generic", True),
     ("gdn_test.loom", "gdn", "amdgpu:gfx11-generic", True),
     ("experts_test.loom", "experts", "amdgpu:gfx11-generic", True),
+    ("experts_numeric_test.loom", "experts", "amdgpu:gfx11-generic", True),
     ("expert_cache_test.loom", "expert_cache", "amdgpu:gfx11-generic", True),
     ("routing_test.loom", "routing", "amdgpu:gfx11-generic", True),
     ("head_test.loom", "head", "amdgpu:gfx11-generic", True),

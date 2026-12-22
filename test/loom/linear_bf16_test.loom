@@ -4,7 +4,7 @@
 // hidden width 2048). These cases catch wrong block stride/count, which also
 // produced out-of-range vector reads past the last row of a workspace tile.
 
-kernel.decl @qwen_coder_bf16_in_proj_ba() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_bf16_in_proj_ba(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen_coder_bf16_lm_head() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 kernel.def @set_epoch_output_count() {
@@ -19,13 +19,14 @@ kernel.def @set_epoch_output_count() {
 
 check.case public @bf16_in_proj_ba_full_capacity {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %input = check.generate.fill value(1.0) : tensor<384x2048xbf16>
   %weight = check.generate.fill value(1.0) : tensor<64x2048xbf16>
   %out_backing = check.generate.fill value(-17.0) : tensor<385x64xbf16>
   %out = check.tensor.view %out_backing offset(0) : tensor<385x64xbf16> -> tensor<384x64xbf16>
   %guard = check.tensor.view %out_backing offset(49152) : tensor<385x64xbf16> -> tensor<1x64xbf16>
-  kernel.launch @qwen_coder_bf16_in_proj_ba(%epoch, %input, %weight, %out) : (tensor<3xi32>, tensor<384x2048xbf16>, tensor<64x2048xbf16>, tensor<384x64xbf16>)
+  kernel.launch @qwen_coder_bf16_in_proj_ba[%active](%epoch, %input, %weight, %out) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<64x2048xbf16>, tensor<384x64xbf16>)
   %expected = check.generate.fill value(2048.0) : tensor<384x64xbf16>
   %expected_guard = check.generate.fill value(-17.0) : tensor<1x64xbf16>
   check.expect.bitwise actual(%out) expected(%expected) : tensor<384x64xbf16>

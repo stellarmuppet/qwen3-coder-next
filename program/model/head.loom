@@ -13,10 +13,14 @@ template.decl @sampling.categorical_excluding(%bf16_storage: i1, %columns: index
 
 // Select the requested final output rows and gather their normalized hidden
 // vectors into contiguous rows.
-kernel.def @qwen_coder_select_rows() {
+kernel.def @qwen_coder_select_rows(%active_outputs: index) {
   %c1 = index.constant 1 : index
+  %span_cap = config.get @flash_next.span_capacity : index
+  %outputs = index.assume %active_outputs [range(%active_outputs, 0, %span_cap)] : index
   %c256 = index.constant 256 : index
-  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+  %capped = index.min %outputs, %c256 : index
+  %workers = index.max %capped, %c1 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%epoch: buffer, %input: buffer, %selected: buffer) {
   %origin = index.constant 0 : offset
   %capacity = config.get @flash_next.token_count : index
@@ -58,10 +62,14 @@ kernel.def @qwen_coder_select_rows() {
 }
 
 // One 256-thread workgroup owns each selected vocabulary row.
-kernel.def @qwen_coder_sample() requires [#target.subgroup.size<32>] {
+kernel.def @qwen_coder_sample(%active_outputs: index) requires [#target.subgroup.size<32>] {
   %c1 = index.constant 1 : index
+  %span_cap = config.get @flash_next.span_capacity : index
+  %outputs = index.assume %active_outputs [range(%active_outputs, 0, %span_cap)] : index
   %c256 = index.constant 256 : index
-  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+  %capped = index.min %outputs, %c256 : index
+  %workers = index.max %capped, %c1 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%epoch: buffer, %logits: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %span_cap = config.get @flash_next.span_capacity : index

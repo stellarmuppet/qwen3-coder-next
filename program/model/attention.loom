@@ -14,10 +14,16 @@ config.decl @flash_next.pool_capacity : %value: index where [range(%value, 64, 2
 config.decl @qwen_coder.rows : %value: index where [range(%value, 1, 1024)]
 
 // Normalize each query head, apply partial RoPE, and publish its sigmoid gate.
-kernel.def @qwen_coder_attn_q_prepare() {
+kernel.def @qwen_coder_attn_q_prepare(%active_tokens: index) {
   %c1 = index.constant 1 : index
+  %capacity = config.get @flash_next.token_count : index
+  %tokens = index.assume %active_tokens [range(%active_tokens, 0, %capacity)] : index
+  %c16 = index.constant 16 : index
+  %total = index.mul %tokens, %c16 : index
   %c256 = index.constant 256 : index
-  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+  %capped = index.min %total, %c256 : index
+  %workers = index.max %capped, %c1 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer) {
   %origin = index.constant 0 : offset
   %capacity = config.get @flash_next.token_count : index
@@ -120,10 +126,16 @@ kernel.def @qwen_coder_attn_q_prepare() {
 }
 
 // Normalize and rotate key heads, then publish BF16 K/V into paged planes.
-kernel.def @qwen_coder_attn_kv_prepare() {
+kernel.def @qwen_coder_attn_kv_prepare(%active_tokens: index) {
   %c1 = index.constant 1 : index
+  %capacity = config.get @flash_next.token_count : index
+  %tokens = index.assume %active_tokens [range(%active_tokens, 0, %capacity)] : index
+  %c2 = index.constant 2 : index
+  %total = index.mul %tokens, %c2 : index
   %c256 = index.constant 256 : index
-  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+  %capped = index.min %total, %c256 : index
+  %workers = index.max %capped, %c1 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset) {
   %origin = index.constant 0 : offset
   %capacity = config.get @flash_next.token_count : index
@@ -244,11 +256,17 @@ kernel.def @qwen_coder_attn_kv_prepare() {
 
 // Causal GQA attention over one paged plane: each 128-thread workgroup owns
 // one query (token, head) task and streams the paged key/value history.
-kernel.def @qwen_coder_attention() {
+kernel.def @qwen_coder_attention(%active_tokens: index) {
   %c1 = index.constant 1 : index
+  %capacity = config.get @flash_next.token_count : index
+  %tokens = index.assume %active_tokens [range(%active_tokens, 0, %capacity)] : index
+  %c16 = index.constant 16 : index
+  %total = index.mul %tokens, %c16 : index
   %c256 = index.constant 256 : index
+  %capped = index.min %total, %c256 : index
+  %workers = index.max %capped, %c1 : index
   %c128 = index.constant 128 : index
-  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
 } launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer) {
   %origin = index.constant 0 : offset
   %capacity = config.get @flash_next.token_count : index

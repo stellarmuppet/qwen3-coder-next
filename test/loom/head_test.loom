@@ -1,7 +1,7 @@
 // Output-row selection gathers the final packed token at full capacity and
 // leaves trailing output rows and the row after the destination untouched.
 
-kernel.decl @qwen_coder_select_rows() launch(%epoch: buffer, %input: buffer, %selected: buffer)
+kernel.decl @qwen_coder_select_rows(%active_outputs: index) launch(%epoch: buffer, %input: buffer, %selected: buffer)
 
 kernel.def @setup_select_epoch() {
   %c1 = index.constant 1 : index
@@ -31,7 +31,8 @@ check.case public @select_rows_last_token {
   %out_backing = check.generate.fill value(-17.0) : tensor<9x2048xbf16>
   %out = check.tensor.view %out_backing offset(0) : tensor<9x2048xbf16> -> tensor<8x2048xbf16>
   %guard = check.tensor.view %out_backing offset(32768) : tensor<9x2048xbf16> -> tensor<1x2048xbf16>
-  kernel.launch @qwen_coder_select_rows(%epoch, %input, %out) : (tensor<10760xi32>, tensor<384x2048xbf16>, tensor<8x2048xbf16>)
+  %active = check.literal value(1) : index
+  kernel.launch @qwen_coder_select_rows[%active](%epoch, %input, %out) : [index](tensor<10760xi32>, tensor<384x2048xbf16>, tensor<8x2048xbf16>)
   %expected = check.tensor.view %input offset(1568768) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
   %actual = check.tensor.view %out offset(0) : tensor<8x2048xbf16> -> tensor<1x2048xbf16>
   check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x2048xbf16>

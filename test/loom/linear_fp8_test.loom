@@ -1,0 +1,103 @@
+// Native E4M3FN block-scaled linear numeric checks after hoisting reductions:
+// unit codes and scales sum exactly to the input width in BF16.
+
+kernel.decl @qwen_coder_fp8_in_proj_qkvz(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_4096_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_attn_q(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_2048_512(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_512_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+
+check.case public @fp8_in_proj_qkvz_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(1) : index
+  %epoch = check.generate.fill value(1) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(1.0) : tensor<384x16xf32>
+  %weight = check.generate.fill value(56) : tensor<12288x2048xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<96x16xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x12288xbf16>
+  kernel.launch @qwen_coder_fp8_in_proj_qkvz[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<12288x2048xi8>, tensor<96x16xbf16>, tensor<384x12288xbf16>)
+  %actual = check.tensor.view %out offset(0) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expected = check.generate.fill value(2048.0) : tensor<1x12288xbf16>
+  %next = check.tensor.view %out offset(24576) : tensor<384x12288xbf16> -> tensor<1x12288xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x12288xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x12288xbf16>
+  check.return
+}
+
+check.case public @fp8_linear_4096_2048_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(1) : index
+  %epoch = check.generate.fill value(1) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x4096xi8>
+  %xscales = check.generate.fill value(1.0) : tensor<384x32xf32>
+  %weight = check.generate.fill value(56) : tensor<2048x4096xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<16x32xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x2048xbf16>
+  kernel.launch @qwen_coder_fp8_linear_4096_2048[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x4096xi8>, tensor<384x32xf32>, tensor<2048x4096xi8>, tensor<16x32xbf16>, tensor<384x2048xbf16>)
+  %actual = check.tensor.view %out offset(0) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expected = check.generate.fill value(4096.0) : tensor<1x2048xbf16>
+  %next = check.tensor.view %out offset(4096) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x2048xbf16>
+  check.return
+}
+
+check.case public @fp8_attn_q_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(1) : index
+  %epoch = check.generate.fill value(1) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(1.0) : tensor<384x16xf32>
+  %weight = check.generate.fill value(56) : tensor<8192x2048xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<64x16xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x8192xbf16>
+  kernel.launch @qwen_coder_fp8_attn_q[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<8192x2048xi8>, tensor<64x16xbf16>, tensor<384x8192xbf16>)
+  %actual = check.tensor.view %out offset(0) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expected = check.generate.fill value(2048.0) : tensor<1x8192xbf16>
+  %next = check.tensor.view %out offset(16384) : tensor<384x8192xbf16> -> tensor<1x8192xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x8192xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x8192xbf16>
+  check.return
+}
+
+check.case public @fp8_linear_2048_512_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(1) : index
+  %epoch = check.generate.fill value(1) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x2048xi8>
+  %xscales = check.generate.fill value(1.0) : tensor<384x16xf32>
+  %weight = check.generate.fill value(56) : tensor<512x2048xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<4x16xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x512xbf16>
+  kernel.launch @qwen_coder_fp8_linear_2048_512[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x2048xi8>, tensor<384x16xf32>, tensor<512x2048xi8>, tensor<4x16xbf16>, tensor<384x512xbf16>)
+  %actual = check.tensor.view %out offset(0) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expected = check.generate.fill value(2048.0) : tensor<1x512xbf16>
+  %next = check.tensor.view %out offset(1024) : tensor<384x512xbf16> -> tensor<1x512xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x512xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x512xbf16>
+  check.return
+}
+
+check.case public @fp8_linear_512_2048_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(1) : index
+  %epoch = check.generate.fill value(1) : tensor<3xi32>
+  %codes = check.generate.fill value(56) : tensor<384x512xi8>
+  %xscales = check.generate.fill value(1.0) : tensor<384x4xf32>
+  %weight = check.generate.fill value(56) : tensor<2048x512xi8>
+  %wscales = check.generate.fill value(1.0) : tensor<16x4xbf16>
+  %out = check.generate.fill value(-17.0) : tensor<384x2048xbf16>
+  kernel.launch @qwen_coder_fp8_linear_512_2048[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<384x512xi8>, tensor<384x4xf32>, tensor<2048x512xi8>, tensor<16x4xbf16>, tensor<384x2048xbf16>)
+  %actual = check.tensor.view %out offset(0) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expected = check.generate.fill value(512.0) : tensor<1x2048xbf16>
+  %next = check.tensor.view %out offset(4096) : tensor<384x2048xbf16> -> tensor<1x2048xbf16>
+  %expected_next = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%actual) expected(%expected) : tensor<1x2048xbf16>
+  check.expect.bitwise actual(%next) expected(%expected_next) : tensor<1x2048xbf16>
+  check.return
+}

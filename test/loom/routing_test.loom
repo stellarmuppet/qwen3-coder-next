@@ -8,8 +8,8 @@ check.case public @route_project_shared_full_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x2048xbf16>
-  %route_w = check.generate.iota offset(-0.25) step(0.00390625) period(97) : tensor<512x2048xf32>
-  %shared_w = check.generate.iota offset(0.25) step(0.00390625) period(83) : tensor<2048xf32>
+  %route_w = check.generate.iota offset(-0.25) step(0.00390625) period(97) : tensor<512x2048xbf16>
+  %shared_w = check.generate.iota offset(0.25) step(0.00390625) period(83) : tensor<2048xbf16>
   %logits_backing = check.generate.fill value(-7.0) : tensor<196609xf32>
   %logits = check.tensor.view %logits_backing offset(0) : tensor<196609xf32> -> tensor<98304xf32>
   %logits_guard = check.tensor.view %logits_backing offset(786432) : tensor<196609xf32> -> tensor<1xf32>
@@ -17,7 +17,7 @@ check.case public @route_project_shared_full_guard {
   %gate = check.tensor.view %gate_backing offset(0) : tensor<385xf32> -> tensor<384xf32>
   %gate_guard = check.tensor.view %gate_backing offset(1536) : tensor<385xf32> -> tensor<1xf32>
   %active = check.literal value(384) : index
-  kernel.launch @route_project_shared[%active](%epoch, %input, %route_w, %shared_w, %logits, %gate) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<512x2048xf32>, tensor<2048xf32>, tensor<98304xf32>, tensor<384xf32>)
+  kernel.launch @route_project_shared[%active](%epoch, %input, %route_w, %shared_w, %logits, %gate) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<512x2048xbf16>, tensor<2048xbf16>, tensor<98304xf32>, tensor<384xf32>)
   %expected = check.generate.fill value(-7.0) : tensor<1xf32>
   check.expect.bitwise actual(%logits_guard) expected(%expected) : tensor<1xf32>
   check.expect.bitwise actual(%gate_guard) expected(%expected) : tensor<1xf32>
@@ -40,5 +40,22 @@ check.case public @route_select_full_guard {
   %expected_f = check.generate.fill value(-7.0) : tensor<1xf32>
   check.expect.bitwise actual(%ids_guard) expected(%expected_i) : tensor<1xi32>
   check.expect.bitwise actual(%weights_guard) expected(%expected_f) : tensor<1xf32>
+  check.return
+}
+
+check.case public @route_project_shared_bf16_numeric {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(1) : tensor<3xi32>
+  %input = check.generate.fill value(1.0) : tensor<1x2048xbf16>
+  %route_w = check.generate.fill value(0.25) : tensor<512x2048xbf16>
+  %shared_w = check.generate.fill value(0.5) : tensor<2048xbf16>
+  %logits = check.generate.fill value(0.0) : tensor<1x512xf32>
+  %gate = check.generate.fill value(0.0) : tensor<1xf32>
+  %active = check.literal value(1) : index
+  kernel.launch @route_project_shared[%active](%epoch, %input, %route_w, %shared_w, %logits, %gate) : [index](tensor<3xi32>, tensor<1x2048xbf16>, tensor<512x2048xbf16>, tensor<2048xbf16>, tensor<1x512xf32>, tensor<1xf32>)
+  %expected_logits = check.generate.fill value(512.0) : tensor<1x512xf32>
+  %expected_gate = check.generate.fill value(1.0) : tensor<1xf32>
+  check.expect.bitwise actual(%logits) expected(%expected_logits) : tensor<1x512xf32>
+  check.expect.bitwise actual(%gate) expected(%expected_gate) : tensor<1xf32>
   check.return
 }

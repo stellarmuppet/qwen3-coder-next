@@ -1,0 +1,89 @@
+// Fused norm/gate/activation + quantization kernels match the sequential
+// kernel pair bitwise at a small live token count.
+
+kernel.decl @qwen_coder_rmsnorm_2048(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_quantize_2048() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_rmsnorm_quantize_2048(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %normed: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_swiglu_512() launch(%epoch: buffer, %gate: buffer, %up: buffer, %output: buffer)
+kernel.decl @qwen_coder_quantize_512() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_swiglu_quantize_512(%active_tokens: index) launch(%epoch: buffer, %gate: buffer, %up: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @gdn_gate(%live_rows: index) launch(%span_arg: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+kernel.decl @qwen_coder_quantize_4096(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_gdn_gate_quantize(%live_rows: index) launch(%epoch: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %codes_arg: buffer, %scales_arg: buffer)
+
+kernel.def @setup_live_two() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%epoch: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %c2 = scalar.constant 2 : i32
+  %c1 = scalar.constant 1 : i32
+  view.store %c2, %header[0] : i32, view<3xi32>
+  view.store %c1, %header[1] : i32, view<3xi32>
+  view.store %c1, %header[2] : i32, view<3xi32>
+  kernel.return
+}
+
+check.case public @rmsnorm_quantize_2048_matches_sequential {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  kernel.launch @setup_live_two(%epoch) : (tensor<3xi32>)
+  %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x2048xbf16>
+  %weight = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<2048xf32>
+  %normed_seq = check.generate.fill value(-17.0) : tensor<384x2048xbf16>
+  %codes_seq = check.generate.fill value(17) : tensor<384x2048xi8>
+  %scales_seq = check.generate.fill value(-7.0) : tensor<384x16xf32>
+  %normed_fused = check.generate.fill value(-17.0) : tensor<384x2048xbf16>
+  %codes_fused = check.generate.fill value(17) : tensor<384x2048xi8>
+  %scales_fused = check.generate.fill value(-7.0) : tensor<384x16xf32>
+  %active = check.literal value(2) : index
+  kernel.launch @qwen_coder_rmsnorm_2048[%active](%epoch, %input, %weight, %normed_seq) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<2048xf32>, tensor<384x2048xbf16>)
+  kernel.launch @qwen_coder_quantize_2048(%epoch, %normed_seq, %codes_seq, %scales_seq) : (tensor<3xi32>, tensor<384x2048xbf16>, tensor<384x2048xi8>, tensor<384x16xf32>)
+  kernel.launch @qwen_coder_rmsnorm_quantize_2048[%active](%epoch, %input, %weight, %normed_fused, %codes_fused, %scales_fused) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<2048xf32>, tensor<384x2048xbf16>, tensor<384x2048xi8>, tensor<384x16xf32>)
+  check.expect.bitwise actual(%normed_fused) expected(%normed_seq) : tensor<384x2048xbf16>
+  check.expect.bitwise actual(%codes_fused) expected(%codes_seq) : tensor<384x2048xi8>
+  check.expect.bitwise actual(%scales_fused) expected(%scales_seq) : tensor<384x16xf32>
+  check.return
+}
+
+check.case public @swiglu_quantize_512_matches_sequential {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  kernel.launch @setup_live_two(%epoch) : (tensor<3xi32>)
+  %gate = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x512xbf16>
+  %up = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x512xbf16>
+  %hidden_seq = check.generate.fill value(-17.0) : tensor<384x512xbf16>
+  %codes_seq = check.generate.fill value(17) : tensor<384x512xi8>
+  %scales_seq = check.generate.fill value(-7.0) : tensor<384x4xf32>
+  %codes_fused = check.generate.fill value(17) : tensor<384x512xi8>
+  %scales_fused = check.generate.fill value(-7.0) : tensor<384x4xf32>
+  %active = check.literal value(2) : index
+  kernel.launch @qwen_coder_swiglu_512(%epoch, %gate, %up, %hidden_seq) : (tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<384x512xbf16>)
+  kernel.launch @qwen_coder_quantize_512(%epoch, %hidden_seq, %codes_seq, %scales_seq) : (tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xi8>, tensor<384x4xf32>)
+  kernel.launch @qwen_coder_swiglu_quantize_512[%active](%epoch, %gate, %up, %codes_fused, %scales_fused) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<384x512xi8>, tensor<384x4xf32>)
+  check.expect.bitwise actual(%codes_fused) expected(%codes_seq) : tensor<384x512xi8>
+  check.expect.bitwise actual(%scales_fused) expected(%scales_seq) : tensor<384x4xf32>
+  check.return
+}
+
+check.case public @gdn_gate_quantize_matches_sequential {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  kernel.launch @setup_live_two(%epoch) : (tensor<3xi32>)
+  %raw = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x4096xbf16>
+  %z = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x4096xbf16>
+  %weight = check.generate.iota offset(0.5) step(0.0078125) period(31) : tensor<128xf32>
+  %gated_seq = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %codes_seq = check.generate.fill value(17) : tensor<384x4096xi8>
+  %scales_seq = check.generate.fill value(-7.0) : tensor<384x32xf32>
+  %codes_fused = check.generate.fill value(17) : tensor<384x4096xi8>
+  %scales_fused = check.generate.fill value(-7.0) : tensor<384x32xf32>
+  %active = check.literal value(2) : index
+  kernel.launch @gdn_gate[%active](%epoch, %raw, %z, %weight, %gated_seq) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<128xf32>, tensor<384x4096xbf16>)
+  kernel.launch @qwen_coder_quantize_4096[%active](%epoch, %gated_seq, %codes_seq, %scales_seq) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xi8>, tensor<384x32xf32>)
+  kernel.launch @qwen_coder_gdn_gate_quantize[%active](%epoch, %raw, %z, %weight, %codes_fused, %scales_fused) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<128xf32>, tensor<384x4096xi8>, tensor<384x32xf32>)
+  check.expect.bitwise actual(%codes_fused) expected(%codes_seq) : tensor<384x4096xi8>
+  check.expect.bitwise actual(%scales_fused) expected(%scales_seq) : tensor<384x32xf32>
+  check.return
+}

@@ -158,6 +158,42 @@ runs the full kernel suite, and `test/prefill_boundary.py` verifies a live
 server at 383, 384, 385, 400, and 500 prompt tokens plus post-request chat
 health.
 
+## Decode optimization pass
+
+The main decode-path optimizations are implemented at program HEAD:
+
+- **Hoisted block reductions**: dense FP8 projections, BF16 `in_proj_ba`, and
+  routed-expert gate/up/down accumulate per-lane vector fragments across the
+  K-block loop and perform one final vector and subgroup reduction instead of
+  one subgroup reduction per block. The native 128-block E4M3FN scale
+  multiplication order is preserved.
+- **Runtime-sized launch grids**: hot decode kernels take scalar workload
+  counts (token count, output count, span count, or routed task record count)
+  read from the epoch/task headers and compute their grid in launch
+  configuration. At one-token decode this shrinks e.g. quantization, norm,
+  embedding, GDN layout, attention prepare/read, routing select, expert
+  combine, and output-row selection from fixed 1024/384/256-workgroup grids to
+  the active extent; large prefill epochs retain the tuned caps.
+- **Fused epilogues**: `qwen_coder_rmsnorm_quantize_2048`,
+  `qwen_coder_swiglu_quantize_512`, and
+  `qwen_coder_gdn_gate_quantize` fuse normalization/gating/activation with
+  BF16-rounded 128-block activation quantization. The sequential kernels remain
+  available for unit reference tests and match bitwise.
+- **Concurrent expert branches**: the shared-expert branch and routed-expert
+  branch execute in `command.concurrent`; the final route/shared combine joins
+  both before the residual add.
+- **Native BF16 router weights**: `mlp.gate.weight` and
+  `mlp.shared_expert_gate.weight` bind directly from the checkpoint instead of
+  widening to F32 during preparation; routing kernels keep their BF16
+  coefficients in the native format.
+
+Kernel-level `loom-benchmark --measure=dispatch_complete` measurements at
+`flash_next.token_count = 384` with one live token (baseline -> optimized
+median): `fp8_in_proj_qkvz` 52.55 -> 49.02 us, `fp8_linear_4096_2048`
+29.49 -> 28.86 us, `fp8_linear_2048_512` 7.40 -> 6.87 us,
+`bf16_in_proj_ba` 4.01 -> 3.52 us, `expert_gate_up` 65.76 -> 51.24 us,
+`expert_down` 32.67 -> 29.28 us, and router projection 6.56 -> 6.08 us.
+
 ## Validation record
 
 Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
@@ -182,13 +218,15 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - Profiling-style throughput on the 289-token tool prompt was ~114 prompt
   tok/s (~2.5 s prefill) and ~31 decode tok/s; short prompts prefill at
   ~90-105 tok/s and decode at ~35-41 tok/s.
-- Kernel unit suite passes 35 `check.case` checks via
+- Kernel unit suite passes 46 `check.case` checks via
   `python3 test/run_loom_unit.py --device=amdgpu://1`: BF16 linear numerics
-  and guards, dense FP8/embedding/norm/quantization/GDN-layout guards,
-  attention prepare/read/paged-KV guards, GDN convolve/recur/gate guards,
-  routed-expert gate/up/down spill paths and combine, expert-cache route/fill
-  roundtrip and capacity guards, routing, output-row selection, token map,
-  and storage padding. The BF16 linear regression test also passes with
+  and guards, native FP8 linear numerics and guards,
+  rmsnorm/swiglu/GDN-gate fused-vs-sequential bitwise checks, embedding/norm/
+  quantization/GDN-layout guards, attention prepare/read/paged-KV guards, GDN
+  convolve/recur/gate guards, routed-expert numeric plus gate/up/down spill
+  paths and combine, expert-cache route/fill roundtrip and capacity guards,
+  routing, output-row selection, token map, and storage padding. The BF16
+  linear, FP8 linear, fusion, and expert numeric tests also pass with
   `--sanitizer=access`.
 - Live server regression check passes via
   `python3 test/prefill_boundary.py --url http://127.0.0.1:18080`:
@@ -203,6 +241,25 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
   committed `43,413,049,344` bytes of its 44 GiB limit, and expert-cache
   storage `38,661,267,456` bytes. `smoke_chat.py` and `prefill_boundary.py`
   passed against port 8080.
+
+### Optimized HEAD validation (2026-12-21, 44 GiB pool)
+
+- `program/service/qwen_sparse/decode.loom` with fused kernels, dynamic
+  workload grids, BF16 router weights, and concurrent shared/routed branches
+  compiles for `amdgpu:gfx11-generic` (225 kernels, 0 warnings/errors) and
+  serves the full 48-host-layer / `retained = 256` variant.
+- `test/smoke_chat.py` and `test/prefill_boundary.py` pass on port 18080 after
+  the optimization pass (383, 384, 383, 382, 385, 400, and 500 prompt tokens
+  plus post-request chat health).
+- Device pool after preparation/requests: peak committed
+  `43,312,189,440` bytes of the `47,244,640,256`-byte (44 GiB) limit,
+  expert-cache storage `38,661,267,456` bytes, and workspace committed
+  `885,460,992` bytes; no elastic pool exhaustion or over-budget events.
+- Steady decode throughput on the test server measured ~46.9-47.6 output
+  tok/s for 128/256-token generations (short-prompt baseline was ~35-41
+  tok/s); a 536-token prompt completed prefill at ~4.46 s (~120 prompt tok/s).
+- All 46 unit `check.case` checks pass, and access-sanitized checks pass for
+  the BF16, FP8, fused-epilogue, and expert numeric suites.
 
 ## Remaining limits
 

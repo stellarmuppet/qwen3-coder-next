@@ -18,31 +18,34 @@ func.decl pure @qwen_coder_overflow_bytes(%tokens: index, %retained: index) -> (
 
 kernel.decl @flash_next_map_tokens(%neural_enabled: i1) launch(%epoch: buffer, %mapping: buffer)
 
-kernel.decl @qwen_coder_embedding() launch(%epoch: buffer, %tokens: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_embedding(%active_tokens: index) launch(%epoch: buffer, %tokens: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen_coder_quantize_2048() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
-kernel.decl @qwen_coder_quantize_4096() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_quantize_4096(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
 kernel.decl @qwen_coder_quantize_512() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
-kernel.decl @qwen_coder_quantize_routes() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
-kernel.decl @qwen_coder_fp8_in_proj_qkvz() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_linear_4096_2048() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_attn_q() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_linear_2048_512() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_linear_512_2048() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_bf16_in_proj_ba() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_quantize_routes(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_fp8_in_proj_qkvz(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_4096_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_attn_q(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_2048_512(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_512_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_bf16_in_proj_ba(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen_coder_bf16_lm_head() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
-kernel.decl @qwen_coder_rmsnorm_2048() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_rmsnorm_2048(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen_coder_rmsnorm_256() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
-kernel.decl @qwen_coder_add_2048() launch(%epoch: buffer, %a: buffer, %b: buffer)
+kernel.decl @qwen_coder_add_2048(%active_tokens: index) launch(%epoch: buffer, %a: buffer, %b: buffer)
 kernel.decl @qwen_coder_swiglu_512() launch(%epoch: buffer, %gate: buffer, %up: buffer, %output: buffer)
-kernel.decl @qwen_coder_gdn_layout() launch(%epoch: buffer, %qkvz: buffer, %ba: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
-kernel.decl @qwen_coder_attn_q_prepare() launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer)
-kernel.decl @qwen_coder_attn_kv_prepare() launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
-kernel.decl @qwen_coder_attention() launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer)
-kernel.decl @qwen_coder_expert_gate_up() launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer)
-kernel.decl @qwen_coder_expert_down() launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer)
-kernel.decl @qwen_coder_experts_combine() launch(%epoch: buffer, %routed: buffer, %weights: buffer, %shared: buffer, %shared_gate: buffer, %output: buffer, %directory: buffer, %publish: i32)
-kernel.decl @qwen_coder_select_rows() launch(%epoch: buffer, %input: buffer, %selected: buffer)
-kernel.decl @qwen_coder_sample() launch(%epoch: buffer, %logits: buffer, %output: buffer)
+kernel.decl @qwen_coder_rmsnorm_quantize_2048(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %normed: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_swiglu_quantize_512(%active_tokens: index) launch(%epoch: buffer, %gate: buffer, %up: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_gdn_gate_quantize(%live_rows: index) launch(%epoch: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %codes_arg: buffer, %scales_arg: buffer)
+kernel.decl @qwen_coder_gdn_layout(%active_tokens: index) launch(%epoch: buffer, %qkvz: buffer, %ba: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
+kernel.decl @qwen_coder_attn_q_prepare(%active_tokens: index) launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer)
+kernel.decl @qwen_coder_attn_kv_prepare(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
+kernel.decl @qwen_coder_attention(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer)
+kernel.decl @qwen_coder_expert_gate_up(%work_count: index) launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %gate_bank: buffer, %gate_origin: offset, %up_bank: buffer, %up_origin: offset, %spill_gate: buffer, %spill_up: buffer, %split_arg: index, %hidden: buffer)
+kernel.decl @qwen_coder_expert_down(%work_count: index) launch(%epoch: buffer, %tasks: buffer, %xcodes: buffer, %xscales: buffer, %down_bank: buffer, %down_origin: offset, %spill_down: buffer, %split_arg: index, %output: buffer)
+kernel.decl @qwen_coder_experts_combine(%active_tokens: index) launch(%epoch: buffer, %routed: buffer, %weights: buffer, %shared: buffer, %shared_gate: buffer, %output: buffer, %directory: buffer, %publish: i32)
+kernel.decl @qwen_coder_select_rows(%active_outputs: index) launch(%epoch: buffer, %input: buffer, %selected: buffer)
+kernel.decl @qwen_coder_sample(%active_outputs: index) launch(%epoch: buffer, %logits: buffer, %output: buffer)
 
 kernel.decl @gdn_convolve(%active_spans: index) launch(%row_capacity: index, %span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %weight_arg: buffer, %history_arg: buffer, %convolved_arg: buffer, %norm_arg: buffer)
 kernel.decl @gdn_recur(%span_count: index) launch(%span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %norm_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %state_arg: buffer, %output_arg: buffer)
@@ -102,6 +105,17 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
   %retained = config.get @qwen_coder.experts.retained : index
   %host_layers = config.get @qwen_coder.experts.host_layers : index
   %route_capacity = index.mul %capacity, %c10 : index
+  %epoch_header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %token_word = view.load %epoch_header[0] : view<3xi32> -> i32
+  %token_value = index.cast %token_word : i32 to index
+  %active_tokens = index.assume %token_value [range(%token_value, 0, %capacity)] : index
+  %span_word = view.load %epoch_header[1] : view<3xi32> -> i32
+  %span_value = index.cast %span_word : i32 to index
+  %span_count = index.assume %span_value [range(%span_value, 0, 2147483647)] : index
+  %span_work = index.max %span_count, %c1 : index
+  %output_word = view.load %epoch_header[2] : view<3xi32> -> i32
+  %output_value = index.cast %output_word : i32 to index
+  %output_count = index.assume %output_value [range(%output_value, 0, %span_cap)] : index
   %enabled = scalar.constant true : i1
   %pub1 = scalar.constant 1 : i32
   %pub0 = scalar.constant 0 : i32
@@ -217,7 +231,7 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
   kernel.launch @flash_next_map_tokens[%enabled](%epoch, %mapping) : [i1](buffer, buffer)
 
   %embed_weight = command.parameter %parameters, "model.embed_tokens.weight" : view<151936x2048xbf16>
-  kernel.launch @qwen_coder_embedding(%epoch, %tokens, %embed_weight, %residual) : (buffer, buffer, view<151936x2048xbf16>, buffer)
+  kernel.launch @qwen_coder_embedding[%active_tokens](%epoch, %tokens, %embed_weight, %residual) : [index](buffer, buffer, view<151936x2048xbf16>, buffer)
 
   scf.for %layer = [%c0 to %c48 step %c1] unroll {
     %group = index.div %layer, %c4 : index
@@ -225,8 +239,8 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
     %is_attn = index.cmp eq, %kind, %c3 : index
     %input_gamma = command.parameter %parameters, "gamma/model.layers.{}.input_layernorm.weight"[%layer] : view<2048xf32>
     %post_gamma = command.parameter %parameters, "gamma/model.layers.{}.post_attention_layernorm.weight"[%layer] : view<2048xf32>
-    %router_weight = command.parameter %parameters, "widen/model.layers.{}.mlp.gate.weight"[%layer] : view<512x2048xf32>
-    %shared_gate_weight = command.parameter %parameters, "widen/model.layers.{}.mlp.shared_expert_gate.weight"[%layer] : view<2048xf32>
+    %router_weight = command.parameter %parameters, "model.layers.{}.mlp.gate.weight"[%layer] : view<512x2048xbf16>
+    %shared_gate_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert_gate.weight"[%layer] : view<2048xbf16>
     %s_gate_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.gate_proj.weight"[%layer] : view<512x2048xf8E4M3>
     %s_gate_scales = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.gate_proj.weight_scale_inv"[%layer] : view<4x16xbf16>
     %s_up_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.up_proj.weight"[%layer] : view<512x2048xf8E4M3>
@@ -234,8 +248,7 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
     %s_down_weight = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.down_proj.weight"[%layer] : view<2048x512xf8E4M3>
     %s_down_scales = command.parameter %parameters, "model.layers.{}.mlp.shared_expert.down_proj.weight_scale_inv"[%layer] : view<16x4xbf16>
 
-    kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %residual, %input_gamma, %normed) : (buffer, buffer, view<2048xf32>, buffer)
-    kernel.launch @qwen_coder_quantize_2048(%epoch, %normed, %codes2048, %scales2048) : (buffer, buffer, buffer, buffer)
+    kernel.launch @qwen_coder_rmsnorm_quantize_2048[%active_tokens](%epoch, %residual, %input_gamma, %normed, %codes2048, %scales2048) : [index](buffer, buffer, view<2048xf32>, buffer, buffer, buffer)
 
     scf.if %is_attn {
       // Full attention layer, ordinal = layer / 4.
@@ -249,16 +262,16 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
       %o_scales = command.parameter %parameters, "model.layers.{}.self_attn.o_proj.weight_scale_inv"[%layer] : view<16x32xbf16>
       %q_norm_weight = command.parameter %parameters, "gamma/model.layers.{}.self_attn.q_norm.weight"[%layer] : view<256xf32>
       %k_norm_weight = command.parameter %parameters, "gamma/model.layers.{}.self_attn.k_norm.weight"[%layer] : view<256xf32>
-      kernel.launch @qwen_coder_fp8_attn_q(%epoch, %codes2048, %scales2048, %q_weight, %q_scales, %qproj) : (buffer, buffer, buffer, view<8192x2048xf8E4M3>, view<64x16xbf16>, buffer)
-      kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %k_weight, %k_scales, %kproj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
-      kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %v_weight, %v_scales, %vproj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
-      kernel.launch @qwen_coder_attn_q_prepare(%epoch, %qproj, %q_norm_weight, %query, %gate, %mapping) : (buffer, buffer, view<256xf32>, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_fp8_attn_q[%active_tokens](%epoch, %codes2048, %scales2048, %q_weight, %q_scales, %qproj) : [index](buffer, buffer, buffer, view<8192x2048xf8E4M3>, view<64x16xbf16>, buffer)
+      kernel.launch @qwen_coder_fp8_linear_2048_512[%active_tokens](%epoch, %codes2048, %scales2048, %k_weight, %k_scales, %kproj) : [index](buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+      kernel.launch @qwen_coder_fp8_linear_2048_512[%active_tokens](%epoch, %codes2048, %scales2048, %v_weight, %v_scales, %vproj) : [index](buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+      kernel.launch @qwen_coder_attn_q_prepare[%active_tokens](%epoch, %qproj, %q_norm_weight, %query, %gate, %mapping) : [index](buffer, buffer, view<256xf32>, buffer, buffer, buffer)
       %plane_origin_i = index.mul %group, %plane_bytes_i : index
       %plane_origin = index.cast %plane_origin_i : index to offset
-      kernel.launch @qwen_coder_attn_kv_prepare(%epoch, %kproj, %vproj, %k_norm_weight, %state, %rows, %mapping, %plane_origin) : (buffer, buffer, buffer, view<256xf32>, buffer, buffer, buffer, offset)
-      kernel.launch @qwen_coder_attention(%epoch, %query, %gate, %state, %rows, %mapping, %plane_origin, %attn_out) : (buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
-      kernel.launch @qwen_coder_quantize_4096(%epoch, %attn_out, %codes4096, %scales4096) : (buffer, buffer, buffer, buffer)
-      kernel.launch @qwen_coder_fp8_linear_4096_2048(%epoch, %codes4096, %scales4096, %o_weight, %o_scales, %proj_out) : (buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
+      kernel.launch @qwen_coder_attn_kv_prepare[%active_tokens](%epoch, %kproj, %vproj, %k_norm_weight, %state, %rows, %mapping, %plane_origin) : [index](buffer, buffer, buffer, view<256xf32>, buffer, buffer, buffer, offset)
+      kernel.launch @qwen_coder_attention[%active_tokens](%epoch, %query, %gate, %state, %rows, %mapping, %plane_origin, %attn_out) : [index](buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
+      kernel.launch @qwen_coder_quantize_4096[%active_tokens](%epoch, %attn_out, %codes4096, %scales4096) : [index](buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_fp8_linear_4096_2048[%active_tokens](%epoch, %codes4096, %scales4096, %o_weight, %o_scales, %proj_out) : [index](buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
     } else {
       // Gated DeltaNet layer.
       %gdn_qkvz = command.parameter %parameters, "model.layers.{}.linear_attn.in_proj_qkvz.weight"[%layer] : view<12288x2048xf8E4M3>
@@ -270,9 +283,9 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
       %gdn_a = command.parameter %parameters, "decay/model.layers.{}.linear_attn.A_log"[%layer] : view<32xf32>
       %gdn_bias = command.parameter %parameters, "widen/model.layers.{}.linear_attn.dt_bias"[%layer] : view<32xf32>
       %gdn_norm_weight = command.parameter %parameters, "widen/model.layers.{}.linear_attn.norm.weight"[%layer] : view<128xf32>
-      kernel.launch @qwen_coder_fp8_in_proj_qkvz(%epoch, %codes2048, %scales2048, %gdn_qkvz, %gdn_qkvz_scales, %gdn_raw) : (buffer, buffer, buffer, view<12288x2048xf8E4M3>, view<96x16xbf16>, buffer)
-      kernel.launch @qwen_coder_bf16_in_proj_ba(%epoch, %normed, %gdn_ba_weight, %gdn_ba_out) : (buffer, buffer, view<64x2048xbf16>, buffer)
-      kernel.launch @qwen_coder_gdn_layout(%epoch, %gdn_raw, %gdn_ba_out, %qkv, %z, %gdn_alpha, %gdn_beta) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @qwen_coder_fp8_in_proj_qkvz[%active_tokens](%epoch, %codes2048, %scales2048, %gdn_qkvz, %gdn_qkvz_scales, %gdn_raw) : [index](buffer, buffer, buffer, view<12288x2048xf8E4M3>, view<96x16xbf16>, buffer)
+      kernel.launch @qwen_coder_bf16_in_proj_ba[%active_tokens](%epoch, %normed, %gdn_ba_weight, %gdn_ba_out) : [index](buffer, buffer, view<64x2048xbf16>, buffer)
+      kernel.launch @qwen_coder_gdn_layout[%active_tokens](%epoch, %gdn_raw, %gdn_ba_out, %qkv, %z, %gdn_alpha, %gdn_beta) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
       %gdn_ordinal = index.sub %layer, %group : index
       %matrix_bytes_i = index.constant 2097152 : index
       %stride_bytes_i = index.constant 2146304 : index
@@ -280,30 +293,21 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
       %state_origin = index.cast %state_origin_i : index to offset
       %history_origin_i = index.add %state_origin_i, %matrix_bytes_i : index
       %history_origin = index.cast %history_origin_i : index to offset
-      kernel.launch @gdn_convolve[%span_cap](%capacity, %epoch, %rows, %history_origin, %qkv, %gdn_conv, %state, %gdn_norm, %gdn_inv) : [index](index, buffer, buffer, offset, buffer, view<8192x4xf32>, buffer, buffer, buffer)
-      kernel.launch @gdn_recur[%span_cap](%epoch, %rows, %state_origin, %gdn_norm, %gdn_inv, %gdn_alpha, %gdn_beta, %gdn_a, %gdn_bias, %state, %gdn_rawout) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer, buffer)
-      kernel.launch @gdn_gate[%capacity](%epoch, %gdn_rawout, %z, %gdn_norm_weight, %gdn_gated) : [index](buffer, buffer, buffer, view<128xf32>, buffer)
-      kernel.launch @qwen_coder_quantize_4096(%epoch, %gdn_gated, %codes4096, %scales4096) : (buffer, buffer, buffer, buffer)
-      kernel.launch @qwen_coder_fp8_linear_4096_2048(%epoch, %codes4096, %scales4096, %gdn_out_weight, %gdn_out_scales, %proj_out) : (buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
+      kernel.launch @gdn_convolve[%span_work](%capacity, %epoch, %rows, %history_origin, %qkv, %gdn_conv, %state, %gdn_norm, %gdn_inv) : [index](index, buffer, buffer, offset, buffer, view<8192x4xf32>, buffer, buffer, buffer)
+      kernel.launch @gdn_recur[%span_work](%epoch, %rows, %state_origin, %gdn_norm, %gdn_inv, %gdn_alpha, %gdn_beta, %gdn_a, %gdn_bias, %state, %gdn_rawout) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer, buffer)
+      kernel.launch @qwen_coder_gdn_gate_quantize[%active_tokens](%epoch, %gdn_rawout, %z, %gdn_norm_weight, %codes4096, %scales4096) : [index](buffer, buffer, buffer, view<128xf32>, buffer, buffer)
+      kernel.launch @qwen_coder_fp8_linear_4096_2048[%active_tokens](%epoch, %codes4096, %scales4096, %gdn_out_weight, %gdn_out_scales, %proj_out) : [index](buffer, buffer, buffer, view<2048x4096xf8E4M3>, view<16x32xbf16>, buffer)
     }
-    kernel.launch @qwen_coder_add_2048(%epoch, %residual, %proj_out) : (buffer, buffer, buffer)
+    kernel.launch @qwen_coder_add_2048[%active_tokens](%epoch, %residual, %proj_out) : [index](buffer, buffer, buffer)
 
     // Post-attention normalization and MoE input quantization.
-    kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %residual, %post_gamma, %normed) : (buffer, buffer, view<2048xf32>, buffer)
-    kernel.launch @qwen_coder_quantize_2048(%epoch, %normed, %codes2048, %scales2048) : (buffer, buffer, buffer, buffer)
+    kernel.launch @qwen_coder_rmsnorm_quantize_2048[%active_tokens](%epoch, %residual, %post_gamma, %normed, %codes2048, %scales2048) : [index](buffer, buffer, view<2048xf32>, buffer, buffer, buffer)
 
     // Router over BF16 normalized hidden states; outputs normalized top-10 weights.
-    kernel.launch @route_project_shared[%capacity](%epoch, %normed, %router_weight, %shared_gate_weight, %router_logits, %shared_gate_out) : [index](buffer, buffer, view<512x2048xf32>, view<2048xf32>, buffer, buffer)
-    kernel.launch @route_select[%capacity](%epoch, %router_logits, %ids, %moe_weights) : [index](buffer, buffer, buffer, buffer)
+    kernel.launch @route_project_shared[%active_tokens](%epoch, %normed, %router_weight, %shared_gate_weight, %router_logits, %shared_gate_out) : [index](buffer, buffer, view<512x2048xbf16>, view<2048xbf16>, buffer, buffer)
+    kernel.launch @route_select[%active_tokens](%epoch, %router_logits, %ids, %moe_weights) : [index](buffer, buffer, buffer, buffer)
 
-    // Shared expert branch.
-    kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %s_gate_weight, %s_gate_scales, %shared_gate_proj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
-    kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes2048, %scales2048, %s_up_weight, %s_up_scales, %shared_up_proj) : (buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
-    kernel.launch @qwen_coder_swiglu_512(%epoch, %shared_gate_proj, %shared_up_proj, %shared_hidden) : (buffer, buffer, buffer, buffer)
-    kernel.launch @qwen_coder_quantize_512(%epoch, %shared_hidden, %codes512, %scales512) : (buffer, buffer, buffer, buffer)
-    kernel.launch @qwen_coder_fp8_linear_512_2048(%epoch, %codes512, %scales512, %s_down_weight, %s_down_scales, %shared_out) : (buffer, buffer, buffer, view<2048x512xf8E4M3>, view<16x4xbf16>, buffer)
-
-    // Routed experts.
+    // Shared and routed experts are independent after normalization.
     %in_cache = index.cmp uge, %layer, %cache_start : index
     %in_host = index.cmp uge, %layer, %host_start : index
     %routed_bank = scf.select %in_host, %cold, %parameters : buffer
@@ -325,33 +329,54 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
     %gate_bank_view = buffer.view %residual[%gate_layer_origin] : buffer -> view<[%retained]x[%bank_stride]xi8>
     %up_bank_view = buffer.view %residual[%up_layer_origin] : buffer -> view<[%retained]x[%bank_stride]xi8>
     %down_bank_view = buffer.view %residual[%down_layer_origin] : buffer -> view<[%retained]x[%bank_stride]xi8>
-    scf.if %in_cache {
-      %distance = index.constant 1 : index
-      kernel.launch @flash_next_cache_routes[%enabled](%distance, %directory, %epoch, %ids, %ranks, %tasks) : [i1](index, view<4352xi8>, buffer, buffer, buffer, buffer)
-      kernel.launch @flash_next_cache_fill_split[%enabled](%bank_stride, %bank_stride, %directory, %gate_bank_key, %up_bank_key, %down_bank_key, %gate_bank_view, %up_bank_view, %down_bank_view, %spill_g, %spill_u, %spill_d) : [i1](index, index, view<4352xi8>, view<512x1048704xi8>, view<512x1048704xi8>, view<512x1048704xi8>, view<[%retained]x[%bank_stride]xi8>, view<[%retained]x[%bank_stride]xi8>, view<[%retained]x[%bank_stride]xi8>, buffer, buffer, buffer)
-      kernel.launch @qwen_coder_expert_gate_up(%epoch, %tasks, %codes2048, %scales2048, %residual, %gate_layer_origin, %residual, %up_layer_origin, %spill_g, %spill_u, %retained, %routed_hidden) : (buffer, buffer, buffer, buffer, buffer, offset, buffer, offset, buffer, buffer, index, buffer)
-      kernel.launch @qwen_coder_quantize_routes(%epoch, %routed_hidden, %route_codes, %route_scales) : (buffer, buffer, buffer, buffer)
-      kernel.launch @qwen_coder_expert_down(%epoch, %tasks, %route_codes, %route_scales, %residual, %down_layer_origin, %spill_d, %retained, %routed_down) : (buffer, buffer, buffer, buffer, buffer, offset, buffer, index, buffer)
-      kernel.launch @qwen_coder_experts_combine(%epoch, %routed_down, %moe_weights, %shared_out, %shared_gate_out, %branch, %directory, %pub1) : (buffer, buffer, buffer, buffer, buffer, buffer, view<4352xi8>, i32)
-    } else {
-      %record_rows = index.constant 4 : index
-      %all_slots = index.constant 512 : index
-      kernel.launch @expert_routes[%enabled](%record_rows, %epoch, %ids, %ranks, %tasks) : [i1](index, buffer, buffer, buffer, buffer)
-      kernel.launch @qwen_coder_expert_gate_up(%epoch, %tasks, %codes2048, %scales2048, %gate_bank_key, %o0, %up_bank_key, %o0, %spill_g, %spill_u, %all_slots, %routed_hidden) : (buffer, buffer, buffer, buffer, view<512x1048704xi8>, offset, view<512x1048704xi8>, offset, buffer, buffer, index, buffer)
-      kernel.launch @qwen_coder_quantize_routes(%epoch, %routed_hidden, %route_codes, %route_scales) : (buffer, buffer, buffer, buffer)
-      kernel.launch @qwen_coder_expert_down(%epoch, %tasks, %route_codes, %route_scales, %down_bank_key, %o0, %spill_d, %all_slots, %routed_down) : (buffer, buffer, buffer, buffer, view<512x1048704xi8>, offset, buffer, index, buffer)
-      kernel.launch @qwen_coder_experts_combine(%epoch, %routed_down, %moe_weights, %shared_out, %shared_gate_out, %branch, %directory, %pub0) : (buffer, buffer, buffer, buffer, buffer, buffer, view<4352xi8>, i32)
+    %publish = scf.select %in_cache, %pub1, %pub0 : i32
+
+    command.concurrent {
+      command.serial {
+        // Shared expert branch.
+        kernel.launch @qwen_coder_fp8_linear_2048_512[%active_tokens](%epoch, %codes2048, %scales2048, %s_gate_weight, %s_gate_scales, %shared_gate_proj) : [index](buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+        kernel.launch @qwen_coder_fp8_linear_2048_512[%active_tokens](%epoch, %codes2048, %scales2048, %s_up_weight, %s_up_scales, %shared_up_proj) : [index](buffer, buffer, buffer, view<512x2048xf8E4M3>, view<4x16xbf16>, buffer)
+        kernel.launch @qwen_coder_swiglu_quantize_512[%active_tokens](%epoch, %shared_gate_proj, %shared_up_proj, %codes512, %scales512) : [index](buffer, buffer, buffer, buffer, buffer)
+        kernel.launch @qwen_coder_fp8_linear_512_2048[%active_tokens](%epoch, %codes512, %scales512, %s_down_weight, %s_down_scales, %shared_out) : [index](buffer, buffer, buffer, view<2048x512xf8E4M3>, view<16x4xbf16>, buffer)
+      }
+      command.serial {
+        // Routed experts.
+        scf.if %in_cache {
+          %distance = index.constant 1 : index
+          kernel.launch @flash_next_cache_routes[%enabled](%distance, %directory, %epoch, %ids, %ranks, %tasks) : [i1](index, view<4352xi8>, buffer, buffer, buffer, buffer)
+          kernel.launch @flash_next_cache_fill_split[%enabled](%bank_stride, %bank_stride, %directory, %gate_bank_key, %up_bank_key, %down_bank_key, %gate_bank_view, %up_bank_view, %down_bank_view, %spill_g, %spill_u, %spill_d) : [i1](index, index, view<4352xi8>, view<512x1048704xi8>, view<512x1048704xi8>, view<512x1048704xi8>, view<[%retained]x[%bank_stride]xi8>, view<[%retained]x[%bank_stride]xi8>, view<[%retained]x[%bank_stride]xi8>, buffer, buffer, buffer)
+          %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+          %task_word = view.load %task_header[0] : view<1xi32> -> i32
+          %task_value = index.cast %task_word : i32 to index
+          %task_count = index.assume %task_value [range(%task_value, 0, 2147483647)] : index
+          kernel.launch @qwen_coder_expert_gate_up[%task_count](%epoch, %tasks, %codes2048, %scales2048, %residual, %gate_layer_origin, %residual, %up_layer_origin, %spill_g, %spill_u, %retained, %routed_hidden) : [index](buffer, buffer, buffer, buffer, buffer, offset, buffer, offset, buffer, buffer, index, buffer)
+          kernel.launch @qwen_coder_quantize_routes[%active_tokens](%epoch, %routed_hidden, %route_codes, %route_scales) : [index](buffer, buffer, buffer, buffer)
+          kernel.launch @qwen_coder_expert_down[%task_count](%epoch, %tasks, %route_codes, %route_scales, %residual, %down_layer_origin, %spill_d, %retained, %routed_down) : [index](buffer, buffer, buffer, buffer, buffer, offset, buffer, index, buffer)
+        } else {
+          %record_rows = index.constant 4 : index
+          %all_slots = index.constant 512 : index
+          kernel.launch @expert_routes[%enabled](%record_rows, %epoch, %ids, %ranks, %tasks) : [i1](index, buffer, buffer, buffer, buffer)
+          %task_header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+          %task_word = view.load %task_header[0] : view<1xi32> -> i32
+          %task_value = index.cast %task_word : i32 to index
+          %task_count = index.assume %task_value [range(%task_value, 0, 2147483647)] : index
+          kernel.launch @qwen_coder_expert_gate_up[%task_count](%epoch, %tasks, %codes2048, %scales2048, %gate_bank_key, %o0, %up_bank_key, %o0, %spill_g, %spill_u, %all_slots, %routed_hidden) : [index](buffer, buffer, buffer, buffer, view<512x1048704xi8>, offset, view<512x1048704xi8>, offset, buffer, buffer, index, buffer)
+          kernel.launch @qwen_coder_quantize_routes[%active_tokens](%epoch, %routed_hidden, %route_codes, %route_scales) : [index](buffer, buffer, buffer, buffer)
+          kernel.launch @qwen_coder_expert_down[%task_count](%epoch, %tasks, %route_codes, %route_scales, %down_bank_key, %o0, %spill_d, %all_slots, %routed_down) : [index](buffer, buffer, buffer, buffer, view<512x1048704xi8>, offset, buffer, index, buffer)
+        }
+      }
     }
-    kernel.launch @qwen_coder_add_2048(%epoch, %residual, %branch) : (buffer, buffer, buffer)
+    kernel.launch @qwen_coder_experts_combine[%active_tokens](%epoch, %routed_down, %moe_weights, %shared_out, %shared_gate_out, %branch, %directory, %publish) : [index](buffer, buffer, buffer, buffer, buffer, buffer, view<4352xi8>, i32)
+    kernel.launch @qwen_coder_add_2048[%active_tokens](%epoch, %residual, %branch) : [index](buffer, buffer, buffer)
   }
 
   // Final norm, output projection, and sampling.
   %final_norm = command.parameter %parameters, "gamma/model.norm.weight" : view<2048xf32>
-  kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %residual, %final_norm, %normed) : (buffer, buffer, view<2048xf32>, buffer)
-  kernel.launch @qwen_coder_select_rows(%epoch, %normed, %selected_norm) : (buffer, buffer, buffer)
+  kernel.launch @qwen_coder_rmsnorm_2048[%active_tokens](%epoch, %residual, %final_norm, %normed) : [index](buffer, buffer, view<2048xf32>, buffer)
+  kernel.launch @qwen_coder_select_rows[%output_count](%epoch, %normed, %selected_norm) : [index](buffer, buffer, buffer)
   %lm_head = command.parameter %parameters, "lm_head.weight" : view<151936x2048xbf16>
   kernel.launch @qwen_coder_bf16_lm_head(%epoch, %selected_norm, %lm_head, %logits) : (buffer, buffer, view<151936x2048xbf16>, buffer)
-  kernel.launch @qwen_coder_sample(%epoch, %logits, %outputs) : (buffer, buffer, buffer)
+  kernel.launch @qwen_coder_sample[%output_count](%epoch, %logits, %outputs) : [index](buffer, buffer, buffer)
   command.return
 }
 

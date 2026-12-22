@@ -3,31 +3,32 @@
 // Each destination owns one extra guard row/element; a one-past-end write
 // changes the guard and fails the bitwise comparison.
 
-kernel.decl @qwen_coder_embedding() launch(%epoch: buffer, %tokens: buffer, %weight: buffer, %output: buffer)
-kernel.decl @qwen_coder_add_2048() launch(%epoch: buffer, %a: buffer, %b: buffer)
-kernel.decl @qwen_coder_rmsnorm_2048() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_embedding(%active_tokens: index) launch(%epoch: buffer, %tokens: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen_coder_add_2048(%active_tokens: index) launch(%epoch: buffer, %a: buffer, %b: buffer)
+kernel.decl @qwen_coder_rmsnorm_2048(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen_coder_rmsnorm_256() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen_coder_quantize_512() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
 kernel.decl @qwen_coder_quantize_2048() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
-kernel.decl @qwen_coder_quantize_4096() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
-kernel.decl @qwen_coder_quantize_routes() launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
-kernel.decl @qwen_coder_fp8_in_proj_qkvz() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_linear_4096_2048() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_attn_q() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_linear_2048_512() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
-kernel.decl @qwen_coder_fp8_linear_512_2048() launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_quantize_4096(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_quantize_routes(%active_tokens: index) launch(%epoch: buffer, %input: buffer, %codes: buffer, %scales: buffer)
+kernel.decl @qwen_coder_fp8_in_proj_qkvz(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_4096_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_attn_q(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_2048_512(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
+kernel.decl @qwen_coder_fp8_linear_512_2048(%active_tokens: index) launch(%epoch: buffer, %codes: buffer, %xscales: buffer, %weight: buffer, %wscales: buffer, %output: buffer)
 kernel.decl @qwen_coder_swiglu_512() launch(%epoch: buffer, %gate: buffer, %up: buffer, %output: buffer)
-kernel.decl @qwen_coder_gdn_layout() launch(%epoch: buffer, %qkvz: buffer, %ba: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
+kernel.decl @qwen_coder_gdn_layout(%active_tokens: index) launch(%epoch: buffer, %qkvz: buffer, %ba: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
 
 check.case public @embedding_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %tokens = check.generate.fill value(0) : tensor<384xi32>
   %weight = check.generate.fill value(1.0) : tensor<1x2048xbf16>
   %out_backing = check.generate.fill value(-17.0) : tensor<385x2048xbf16>
   %out = check.tensor.view %out_backing offset(0) : tensor<385x2048xbf16> -> tensor<384x2048xbf16>
   %guard = check.tensor.view %out_backing offset(1572864) : tensor<385x2048xbf16> -> tensor<1x2048xbf16>
-  kernel.launch @qwen_coder_embedding(%epoch, %tokens, %weight, %out) : (tensor<3xi32>, tensor<384xi32>, tensor<1x2048xbf16>, tensor<384x2048xbf16>)
+  kernel.launch @qwen_coder_embedding[%active](%epoch, %tokens, %weight, %out) : [index](tensor<3xi32>, tensor<384xi32>, tensor<1x2048xbf16>, tensor<384x2048xbf16>)
   %expected_guard = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
   check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1x2048xbf16>
   check.return
@@ -35,12 +36,13 @@ check.case public @embedding_full_capacity_guard {
 
 check.case public @add_2048_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %a_backing = check.generate.fill value(1.5) : tensor<385x2048xbf16>
   %a = check.tensor.view %a_backing offset(0) : tensor<385x2048xbf16> -> tensor<384x2048xbf16>
   %guard = check.tensor.view %a_backing offset(1572864) : tensor<385x2048xbf16> -> tensor<1x2048xbf16>
   %b = check.generate.fill value(0.5) : tensor<384x2048xbf16>
-  kernel.launch @qwen_coder_add_2048(%epoch, %a, %b) : (tensor<3xi32>, tensor<384x2048xbf16>, tensor<384x2048xbf16>)
+  kernel.launch @qwen_coder_add_2048[%active](%epoch, %a, %b) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<384x2048xbf16>)
   %expected_guard = check.generate.fill value(1.5) : tensor<1x2048xbf16>
   check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1x2048xbf16>
   check.return
@@ -48,13 +50,14 @@ check.case public @add_2048_full_capacity_guard {
 
 check.case public @rmsnorm_2048_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x2048xbf16>
   %weight = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<2048xf32>
   %out_backing = check.generate.fill value(-17.0) : tensor<385x2048xbf16>
   %out = check.tensor.view %out_backing offset(0) : tensor<385x2048xbf16> -> tensor<384x2048xbf16>
   %guard = check.tensor.view %out_backing offset(1572864) : tensor<385x2048xbf16> -> tensor<1x2048xbf16>
-  kernel.launch @qwen_coder_rmsnorm_2048(%epoch, %input, %weight, %out) : (tensor<3xi32>, tensor<384x2048xbf16>, tensor<2048xf32>, tensor<384x2048xbf16>)
+  kernel.launch @qwen_coder_rmsnorm_2048[%active](%epoch, %input, %weight, %out) : [index](tensor<3xi32>, tensor<384x2048xbf16>, tensor<2048xf32>, tensor<384x2048xbf16>)
   %expected_guard = check.generate.fill value(-17.0) : tensor<1x2048xbf16>
   check.expect.bitwise actual(%guard) expected(%expected_guard) : tensor<1x2048xbf16>
   check.return
@@ -112,6 +115,7 @@ check.case public @quantize_2048_full_capacity_guard {
 
 check.case public @quantize_4096_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x4096xbf16>
   %codes_backing = check.generate.fill value(17) : tensor<1572865xi8>
@@ -120,7 +124,7 @@ check.case public @quantize_4096_full_capacity_guard {
   %scales_backing = check.generate.fill value(-7.0) : tensor<12289xf32>
   %scales = check.tensor.view %scales_backing offset(0) : tensor<12289xf32> -> tensor<12288xf32>
   %scales_guard = check.tensor.view %scales_backing offset(49152) : tensor<12289xf32> -> tensor<1xf32>
-  kernel.launch @qwen_coder_quantize_4096(%epoch, %input, %codes, %scales) : (tensor<3xi32>, tensor<384x4096xbf16>, tensor<1572864xi8>, tensor<12288xf32>)
+  kernel.launch @qwen_coder_quantize_4096[%active](%epoch, %input, %codes, %scales) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<1572864xi8>, tensor<12288xf32>)
   %eg1 = check.generate.fill value(17) : tensor<1xi8>
   %eg2 = check.generate.fill value(-7.0) : tensor<1xf32>
   check.expect.bitwise actual(%codes_guard) expected(%eg1) : tensor<1xi8>
@@ -130,6 +134,7 @@ check.case public @quantize_4096_full_capacity_guard {
 
 check.case public @quantize_routes_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %input = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<3840x512xbf16>
   %codes_backing = check.generate.fill value(17) : tensor<1966081xi8>
@@ -138,7 +143,7 @@ check.case public @quantize_routes_full_capacity_guard {
   %scales_backing = check.generate.fill value(-7.0) : tensor<15361xf32>
   %scales = check.tensor.view %scales_backing offset(0) : tensor<15361xf32> -> tensor<15360xf32>
   %scales_guard = check.tensor.view %scales_backing offset(61440) : tensor<15361xf32> -> tensor<1xf32>
-  kernel.launch @qwen_coder_quantize_routes(%epoch, %input, %codes, %scales) : (tensor<3xi32>, tensor<3840x512xbf16>, tensor<1966080xi8>, tensor<15360xf32>)
+  kernel.launch @qwen_coder_quantize_routes[%active](%epoch, %input, %codes, %scales) : [index](tensor<3xi32>, tensor<3840x512xbf16>, tensor<1966080xi8>, tensor<15360xf32>)
   %eg1 = check.generate.fill value(17) : tensor<1xi8>
   %eg2 = check.generate.fill value(-7.0) : tensor<1xf32>
   check.expect.bitwise actual(%codes_guard) expected(%eg1) : tensor<1xi8>
@@ -148,6 +153,7 @@ check.case public @quantize_routes_full_capacity_guard {
 
 check.case public @fp8_in_proj_qkvz_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %codes = check.generate.fill value(17) : tensor<786432xi8>
   %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<6144xf32>
@@ -156,7 +162,7 @@ check.case public @fp8_in_proj_qkvz_full_capacity_guard {
   %ob = check.generate.fill value(127) : tensor<9437185xi8>
   %out = check.tensor.view %ob offset(0) : tensor<9437185xi8> -> tensor<9437184xi8>
   %guard = check.tensor.view %ob offset(9437184) : tensor<9437185xi8> -> tensor<1xi8>
-  kernel.launch @qwen_coder_fp8_in_proj_qkvz(%epoch, %codes, %xscales, %weight, %wscales, %out) : (tensor<3xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<25165824xi8>, tensor<96x16xbf16>, tensor<9437184xi8>)
+  kernel.launch @qwen_coder_fp8_in_proj_qkvz[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<25165824xi8>, tensor<96x16xbf16>, tensor<9437184xi8>)
   %eg = check.generate.fill value(127) : tensor<1xi8>
   check.expect.bitwise actual(%guard) expected(%eg) : tensor<1xi8>
   check.return
@@ -164,6 +170,7 @@ check.case public @fp8_in_proj_qkvz_full_capacity_guard {
 
 check.case public @fp8_linear_4096_2048_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %codes = check.generate.fill value(17) : tensor<1572864xi8>
   %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<12288xf32>
@@ -172,7 +179,7 @@ check.case public @fp8_linear_4096_2048_full_capacity_guard {
   %ob = check.generate.fill value(127) : tensor<1572865xi8>
   %out = check.tensor.view %ob offset(0) : tensor<1572865xi8> -> tensor<1572864xi8>
   %guard = check.tensor.view %ob offset(1572864) : tensor<1572865xi8> -> tensor<1xi8>
-  kernel.launch @qwen_coder_fp8_linear_4096_2048(%epoch, %codes, %xscales, %weight, %wscales, %out) : (tensor<3xi32>, tensor<1572864xi8>, tensor<12288xf32>, tensor<8388608xi8>, tensor<16x32xbf16>, tensor<1572864xi8>)
+  kernel.launch @qwen_coder_fp8_linear_4096_2048[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<1572864xi8>, tensor<12288xf32>, tensor<8388608xi8>, tensor<16x32xbf16>, tensor<1572864xi8>)
   %eg = check.generate.fill value(127) : tensor<1xi8>
   check.expect.bitwise actual(%guard) expected(%eg) : tensor<1xi8>
   check.return
@@ -180,6 +187,7 @@ check.case public @fp8_linear_4096_2048_full_capacity_guard {
 
 check.case public @fp8_attn_q_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %codes = check.generate.fill value(17) : tensor<786432xi8>
   %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<6144xf32>
@@ -188,7 +196,7 @@ check.case public @fp8_attn_q_full_capacity_guard {
   %ob = check.generate.fill value(127) : tensor<6291457xi8>
   %out = check.tensor.view %ob offset(0) : tensor<6291457xi8> -> tensor<6291456xi8>
   %guard = check.tensor.view %ob offset(6291456) : tensor<6291457xi8> -> tensor<1xi8>
-  kernel.launch @qwen_coder_fp8_attn_q(%epoch, %codes, %xscales, %weight, %wscales, %out) : (tensor<3xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<16777216xi8>, tensor<64x16xbf16>, tensor<6291456xi8>)
+  kernel.launch @qwen_coder_fp8_attn_q[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<16777216xi8>, tensor<64x16xbf16>, tensor<6291456xi8>)
   %eg = check.generate.fill value(127) : tensor<1xi8>
   check.expect.bitwise actual(%guard) expected(%eg) : tensor<1xi8>
   check.return
@@ -196,6 +204,7 @@ check.case public @fp8_attn_q_full_capacity_guard {
 
 check.case public @fp8_linear_2048_512_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %codes = check.generate.fill value(17) : tensor<786432xi8>
   %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<6144xf32>
@@ -204,7 +213,7 @@ check.case public @fp8_linear_2048_512_full_capacity_guard {
   %ob = check.generate.fill value(127) : tensor<393217xi8>
   %out = check.tensor.view %ob offset(0) : tensor<393217xi8> -> tensor<393216xi8>
   %guard = check.tensor.view %ob offset(393216) : tensor<393217xi8> -> tensor<1xi8>
-  kernel.launch @qwen_coder_fp8_linear_2048_512(%epoch, %codes, %xscales, %weight, %wscales, %out) : (tensor<3xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<1048576xi8>, tensor<64xbf16>, tensor<393216xi8>)
+  kernel.launch @qwen_coder_fp8_linear_2048_512[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<786432xi8>, tensor<6144xf32>, tensor<1048576xi8>, tensor<64xbf16>, tensor<393216xi8>)
   %eg = check.generate.fill value(127) : tensor<1xi8>
   check.expect.bitwise actual(%guard) expected(%eg) : tensor<1xi8>
   check.return
@@ -212,6 +221,7 @@ check.case public @fp8_linear_2048_512_full_capacity_guard {
 
 check.case public @fp8_linear_512_2048_full_capacity_guard {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %codes = check.generate.fill value(17) : tensor<196608xi8>
   %xscales = check.generate.iota offset(0.001) step(0.0001) period(97) : tensor<1536xf32>
@@ -220,7 +230,7 @@ check.case public @fp8_linear_512_2048_full_capacity_guard {
   %ob = check.generate.fill value(127) : tensor<1572865xi8>
   %out = check.tensor.view %ob offset(0) : tensor<1572865xi8> -> tensor<1572864xi8>
   %guard = check.tensor.view %ob offset(1572864) : tensor<1572865xi8> -> tensor<1xi8>
-  kernel.launch @qwen_coder_fp8_linear_512_2048(%epoch, %codes, %xscales, %weight, %wscales, %out) : (tensor<3xi32>, tensor<196608xi8>, tensor<1536xf32>, tensor<1048576xi8>, tensor<16x4xbf16>, tensor<1572864xi8>)
+  kernel.launch @qwen_coder_fp8_linear_512_2048[%active](%epoch, %codes, %xscales, %weight, %wscales, %out) : [index](tensor<3xi32>, tensor<196608xi8>, tensor<1536xf32>, tensor<1048576xi8>, tensor<16x4xbf16>, tensor<1572864xi8>)
   %eg = check.generate.fill value(127) : tensor<1xi8>
   check.expect.bitwise actual(%guard) expected(%eg) : tensor<1xi8>
   check.return
@@ -242,6 +252,7 @@ check.case public @swiglu_512_full_capacity_guard {
 
 check.case public @gdn_layout_full_capacity_guards {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %active = check.literal value(384) : index
   %epoch = check.generate.fill value(384) : tensor<3xi32>
   %qkvz = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x12288xbf16>
   %ba = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x64xbf16>
@@ -257,7 +268,7 @@ check.case public @gdn_layout_full_capacity_guards {
   %b_b = check.generate.fill value(-7.0) : tensor<12289xf32>
   %beta = check.tensor.view %b_b offset(0) : tensor<12289xf32> -> tensor<12288xf32>
   %b_g = check.tensor.view %b_b offset(49152) : tensor<12289xf32> -> tensor<1xf32>
-  kernel.launch @qwen_coder_gdn_layout(%epoch, %qkvz, %ba, %qkv, %z, %alpha, %beta) : (tensor<3xi32>, tensor<384x12288xbf16>, tensor<384x64xbf16>, tensor<6291456xi8>, tensor<3145728xi8>, tensor<12288xf32>, tensor<12288xf32>)
+  kernel.launch @qwen_coder_gdn_layout[%active](%epoch, %qkvz, %ba, %qkv, %z, %alpha, %beta) : [index](tensor<3xi32>, tensor<384x12288xbf16>, tensor<384x64xbf16>, tensor<6291456xi8>, tensor<3145728xi8>, tensor<12288xf32>, tensor<12288xf32>)
   %eg = check.generate.fill value(127) : tensor<1xi8>
   %ef = check.generate.fill value(-7.0) : tensor<1xf32>
   check.expect.bitwise actual(%qkv_g) expected(%eg) : tensor<1xi8>
