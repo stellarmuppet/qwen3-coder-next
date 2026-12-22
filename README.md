@@ -86,9 +86,10 @@ test/                            smoke and boundary checks
 
 ## Requirements
 
-- A Loom SDK / `loom-serve` built from
-  [hrx-system](https://github.com/ROCm/hrx-system) `ca2bea57ff` or newer (text
-  service v2 ABI).
+- A **tip-of-tree `hrx-loom` build as of 2026-12-21** (currently
+  [hrx-system](https://github.com/ROCm/hrx-system) `ca2bea57ff` or newer). The
+  host-memory (`host_parameter`) support this package depends on is not in the
+  older packaged release; the next released version should include it.
 - A checkpoint copy of
   [Qwen/Qwen3-Coder-Next-FP8](https://huggingface.co/Qwen/Qwen3-Coder-Next-FP8)
   at revision `da6e2ed27304dd39abadd9c82ef50e8de67bdd4c`.
@@ -137,6 +138,36 @@ The `paged-chat` preset in [`model.json`](model.json) runs `rows = 8`,
 - device expert cache: 48 layers × 256 retained experts × 3 projections,
   ~`36.0 GiB` in the residual arena (prepacked E4M3 codes + BF16 scales copied
   verbatim; no per-token repack).
+
+## Benchmarks
+
+These are informal client-side sanity numbers from the development workstation
+**as-is** — one AMD Radeon Pro W7900 running under a self-imposed **204 W board
+power cap** (intentional, due to this machine's stability limitations under
+sustained load). They are not a claim about what an uncapped card or a
+different host can do. Measurements are from the client over SSE streaming;
+the server's raw `/dashboard/telemetry` counters were observed to be **~10%
+higher** than the client-observed numbers below, so treat these as conservative.
+
+Workload is the streaming multi-turn coding prompt pair (x86 assembly quicksort
+-> PPC64 follow-up on one stream; ARMv8 -> LLVM IR on the second, alternating
+across higher stream counts), greedy decoding, `max_tokens = 1024` per turn.
+All turns hit the 1024-token cap. The headline unit here is prefill throughput
+(`prompt_tokens / TTFT`) vs TTFT; turn 2 is the long ~1068-token prefill after
+the first 1024-token answer.
+
+| Streams | Turn-2 TTFT mean / max | Prefill throughput (aggregate) | Per-stream prefill | Aggregate output |
+|---:|---:|---:|---:|---:|
+| 1 | 6.379 s / 6.379 s | 167.6 tok/s | 167.6 tok/s | 39.75 tok/s |
+| 2 | 12.244 s / 12.920 s | 165.3 tok/s | 87.5 tok/s | 51.19 tok/s |
+| 4 | 23.280 s / 25.289 s | 168.9 tok/s | 46.2 tok/s | 65.34 tok/s |
+| 8 | 44.265 s / 49.786 s | 171.6 tok/s | 24.3 tok/s | 79.63 tok/s |
+
+Turn 1 is the tiny 26-token prompt; its mean TTFT was
+`0.153 / 0.485 / 0.724 / 1.221 s` for `1 / 2 / 4 / 8` streams, with aggregate
+prefill `170.2 / 107.3 / 143.5 / 170.2 tok/s`. The script that produced this is
+`tools/bench-qwen-chat.py` in the companion workspace; it also supports
+`--mode sweep --stream-counts 1,2,4,8`.
 
 ## Validation
 
