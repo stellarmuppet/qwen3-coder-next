@@ -5,7 +5,7 @@
 
 #include "../service.h"
 
-[[loom::symbol("flash_next_token_count")]]
+[[loom::readonly]] [[loom::symbol("flash_next_token_count")]]
 Index read_epoch_token_count(Bytes epoch, Index capacity) {
   auto epoch_i32 = loom::buffer::cast<int>(epoch);
   auto view = loom::buffer::view<3>(epoch_i32, {});
@@ -15,7 +15,7 @@ Index read_epoch_token_count(Bytes epoch, Index capacity) {
   return value;
 }
 
-[[loom::symbol("flash_next_span_count")]]
+[[loom::readonly]] [[loom::symbol("flash_next_span_count")]]
 Index read_epoch_span_count(Bytes epoch) {
   auto epoch_i32 = loom::buffer::cast<int>(epoch);
   auto view = loom::buffer::view<3>(epoch_i32, {});
@@ -25,13 +25,13 @@ Index read_epoch_span_count(Bytes epoch) {
   return value;
 }
 
-[[loom::symbol("flash_next_span_active")]]
+[[loom::readonly]] [[loom::symbol("flash_next_span_active")]]
 bool flash_next_span_active(Bytes epoch, Index span) {
   Index count = read_epoch_span_count(epoch);
   return loom::index::ult(span, count);
 }
 
-[[loom::symbol("flash_next_output_count")]]
+[[loom::readonly]] [[loom::symbol("flash_next_output_count")]]
 Index flash_next_output_count(Bytes epoch) {
   auto epoch_i32 = loom::buffer::cast<int>(epoch);
   auto view = loom::buffer::view<3>(epoch_i32, {});
@@ -42,12 +42,12 @@ Index flash_next_output_count(Bytes epoch) {
   return value;
 }
 
-[[loom::symbol("flash_next_span_workers")]]
+[[loom::pure]] [[loom::symbol("flash_next_span_workers")]]
 Index span_worker_count(Index capacity) {
   return loom::index::min(capacity, Index{16});
 }
 
-[[loom::symbol("flash_next_token_workers")]]
+[[loom::pure]] [[loom::symbol("flash_next_token_workers")]]
 Index flash_next_token_workers(Index capacity, Index groups_per_token,
                                Index units) {
   Index bounded = loom::index::min(units, Index{256});
@@ -57,7 +57,7 @@ Index flash_next_token_workers(Index capacity, Index groups_per_token,
   return loom::index::min(capacity, row_budget);
 }
 
-[[loom::symbol("flash_next_span_state")]]
+[[loom::readonly]] [[loom::symbol("flash_next_span_state")]]
 SpanState load_span_state(Bytes epoch, Bytes rows, Index span,
                           Offset layer_origin, Index capacity) {
   Offset relative_origin = loom::index::scale(span, Offset{24});
@@ -101,7 +101,7 @@ SpanState load_span_state(Bytes epoch, Bytes rows, Index span,
           writer_base + layer_origin};
 }
 
-[[loom::symbol("flash_next_output_capacity")]]
+[[loom::pure]] [[loom::symbol("flash_next_output_capacity")]]
 Index flash_next_output_capacity() {
   auto spans = flash_next_span_capacity;
   auto width = flash_next_verification_width;
@@ -113,7 +113,7 @@ Index flash_next_output_capacity() {
   return smaller ? count : tokens;
 }
 
-[[loom::symbol("flash_next_capture_shape")]]
+[[loom::pure]] [[loom::symbol("flash_next_capture_shape")]]
 CaptureShape capture_shape() {
   auto tokens = flash_next_token_count;
   Index outputs = flash_next_output_capacity();
@@ -125,7 +125,7 @@ CaptureShape capture_shape() {
   return {capacity, general && smaller};
 }
 
-[[loom::symbol("flash_next_finish_capacity")]]
+[[loom::pure]] [[loom::symbol("flash_next_finish_capacity")]]
 Index flash_next_finish_capacity() {
   auto spans = flash_next_span_capacity;
   auto tokens = flash_next_token_count;
@@ -133,12 +133,12 @@ Index flash_next_finish_capacity() {
   return loom::index::min(rows, tokens);
 }
 
-[[loom::symbol("flash_next_draft_cohorts")]]
+[[loom::pure]] [[loom::symbol("flash_next_draft_cohorts")]]
 Index flash_next_draft_cohorts(Index capacity) {
   return (capacity + Index{3}) / Index{4};
 }
 
-[[loom::symbol("flash_next_draft_mode_origin")]]
+[[loom::pure]] [[loom::symbol("flash_next_draft_mode_origin")]]
 Offset flash_next_draft_mode_origin(Index capacity) {
   return loom::index::scale(flash_next_draft_cohorts(capacity), Offset{4});
 }

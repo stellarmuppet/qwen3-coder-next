@@ -1039,7 +1039,7 @@ void qwen_swiglu_quantize_512(
     Float4 g = loom::convert<Float4>(g0);
     Float4 u = loom::convert<Float4>(u0);
     Float4 ng = -g;
-    Float4 ex = qwen_vector_expf(ng);
+    Float4 ex = loom::vector::approximate::expf(ng);
     Float4 ones = Float4{1.0f, 1.0f, 1.0f, 1.0f};
     Float4 den = ones + ex;
     Float4 silu = g / den;

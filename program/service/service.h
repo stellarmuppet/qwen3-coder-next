@@ -126,13 +126,19 @@ long long epoch_target(
 LOOM_TEMPLATE_DECL("qwen38.epoch.feedback_bank")
 bool epoch_feedback_bank(Bytes state, int requested);
 
-[[loom::symbol("flash_next_span_count")]] Index
+[[loom::readonly]] [[loom::symbol("flash_next_token_count")]] Index
+read_epoch_token_count(Bytes epoch, Index capacity);
+
+[[loom::readonly]] [[loom::symbol("flash_next_span_count")]] Index
 read_epoch_span_count(Bytes epoch);
 
-[[loom::symbol("flash_next_span_workers")]] Index
+[[loom::pure]] [[loom::symbol("flash_next_span_workers")]] Index
 span_worker_count(Index capacity);
 
-[[loom::symbol("qwen38_row_workers")]] Index
+[[loom::pure]] [[loom::symbol("flash_next_token_workers")]] Index
+flash_next_token_workers(Index capacity, Index groups_per_token, Index units);
+
+[[loom::pure]] [[loom::symbol("qwen38_row_workers")]] Index
 qwen38_row_workers(Index capacity, Index groups_per_row, Index units);
 
 [[loom::symbol("qwen38_row_kv_map_origin")]] Offset
@@ -150,13 +156,15 @@ qwen38_input_position(Index mixed, Index capacity, Bytes inputs, Index record,
 qwen38_speculation_choose(Bytes state, Bytes plan, int first_count,
                           int next_count, int media_count);
 
-[[loom::symbol("flash_next_capture_shape")]] CaptureShape capture_shape();
+[[loom::pure]] [[loom::symbol("flash_next_capture_shape")]] CaptureShape
+capture_shape();
 
-[[loom::symbol("flash_next_span_state")]] SpanState load_span_state(
-    Bytes epoch, Bytes rows, Index span, Offset layer_origin, Index capacity);
+[[loom::readonly]] [[loom::symbol("flash_next_span_state")]] SpanState
+load_span_state(Bytes epoch, Bytes rows, Index span, Offset layer_origin,
+               Index capacity);
 
-[[loom::symbol("flash_next_span_publishes")]] bool span_publishes(
-    Index verification, Bytes epoch, Index span);
+[[loom::symbol("flash_next_span_publishes")]] bool
+span_publishes(Index verification, Bytes epoch, Index span);
 
 [[loom::symbol("qwen38_input_token")]] int input_token(
     Index mixed, Index capacity, Bytes inputs, Index input);

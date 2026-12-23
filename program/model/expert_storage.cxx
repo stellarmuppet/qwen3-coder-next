@@ -8,7 +8,7 @@
 
 // A cohort can touch at most one slot per key, even with repeated routes.
 // Every demanded key beyond the retained quota needs one temporary slot.
-[[loom::inline]] Index expert_cache_overflow(Index keys, Index retained,
+[[loom::pure, loom::inline]] Index expert_cache_overflow(Index keys, Index retained,
                                              Index max_routes) {
   Index active = loom::index::min(keys, max_routes);
   Index capacity = loom::index::max(retained, active);
@@ -17,7 +17,7 @@
 
 // Return the directory stride, all directory bytes, and the number of
 // physical slots. Each bank needs slots times its own packed stride.
-[[loom::inline]] ExpertCacheExtentResult
+[[loom::pure, loom::inline]] ExpertCacheExtentResult
 expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes) {
   Index zero = Index{0};
   Index extra = expert_cache_overflow(keys, retained, max_routes);
@@ -35,13 +35,13 @@ expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes) 
 
 // One E4M3FN matrix record is 1 MiB of codes followed by 64 BF16 block
 // scales (128 bytes), 16-byte aligned: 1,048,704 bytes.
-[[loom::inline]] Offset qwen_expert_extent() {
+[[loom::pure, loom::inline]] Offset qwen_expert_extent() {
   return Offset{1048576} + Offset{128};
 }
 
 // Return the directory stride, all directory bytes, the per-projection bank
 // bytes (all layers), and the combined expert cache extent.
-[[loom::inline]] QwenCacheExtent qwen_cache_extent(Index host,
+[[loom::pure, loom::inline]] QwenCacheExtent qwen_cache_extent(Index host,
                                                    Index retained) {
   auto zero = Index{0};
   auto active = retained != zero;
@@ -54,7 +54,7 @@ expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes) 
           extent.directories + payload};
 }
 
-[[loom::inline]] Offset qwen_overflow_bytes(Index tokens, Index retained) {
+[[loom::pure, loom::inline]] Offset qwen_overflow_bytes(Index tokens, Index retained) {
   auto routes = tokens * Index{QwenRoutesPerToken};
   auto extra = expert_cache_overflow(Index{QwenExpertsCount}, retained, routes);
   return loom::index::scale(extra, qwen_expert_extent());
@@ -62,7 +62,7 @@ expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes) 
 
 // Return the expert cache layout through the model hook. The cache starts at
 // feature_origin(capacity), holds directories first, then gate/up/down banks.
-[[loom::inline]] QwenCacheBytes qwen_cache_bytes(Index capacity) {
+[[loom::pure, loom::inline]] QwenCacheBytes qwen_cache_bytes(Index capacity) {
   auto storage = loom::template_apply<qwen_expert_storage>(capacity);
   auto origin = qwen_feature_origin(capacity);
   auto end = origin + storage.total_bytes;
@@ -73,6 +73,7 @@ expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes) 
 
 // --- Expert storage providers --------------------------------------------
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_expert_storage)
 QwenExpertStorage qwen_expert_storage_provider(Index tokens) {
   auto layers = qwen_layers();
@@ -82,6 +83,7 @@ QwenExpertStorage qwen_expert_storage_provider(Index tokens) {
   return {layers.layers - host, cache.total_bytes, cache.directory_bytes};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_expert_bounds)
 QwenExpertBounds qwen_expert_bounds_provider() {
   auto experts = loom::template_apply<qwen_experts>();
@@ -92,12 +94,14 @@ QwenExpertBounds qwen_expert_bounds_provider() {
   return {quota, experts.experts};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_expert_records)
 QwenExpertRecords qwen_expert_records_provider(Index tokens,
                                                Index verification) {
   return {true, Index{8}};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_expert_strides)
 QwenExpertStrides qwen_expert_strides_provider(Index gate_bytes,
                                                Index down_bytes) {
@@ -105,6 +109,7 @@ QwenExpertStrides qwen_expert_strides_provider(Index gate_bytes,
   return {stride, stride};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_expert_placement)
 QwenExpertPlacement qwen_expert_placement_provider() {
   auto host_layers = qwen_coder_host_layers;

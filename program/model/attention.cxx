@@ -79,7 +79,7 @@ static LOOM_INLINE OnlineState qwen_online_update(Float8 q_vec, Float8 k_vec,
   Float8 corr_vec = corr;
   Float8 weight_vec = weight;
   Float8 scaled_acc = state.acc * corr_vec;
-  Float8 new_acc = qwen_vector_fmaf(weight_vec, v_vec, scaled_acc);
+  Float8 new_acc = loom::vector::fmaf(weight_vec, v_vec, scaled_acc);
   float scaled_sum = state.sum_value * corr;
   float new_sum = scaled_sum + weight;
   return {newmax, new_sum, new_acc};

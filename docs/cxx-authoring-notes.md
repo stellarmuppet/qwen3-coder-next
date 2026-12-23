@@ -24,11 +24,14 @@ contracts.
 - `program/model/model.h` — shared configurations, records, template families,
   geometry constants, and declarations.
 - `program/model/model_math.h` — shared numeric carriers and helper declarations.
-- `program/model/vector_math.loom` — small Loom fragments for vector operations
-  the C++ frontend cannot spell yet (`vector.expf<afn>`, `vector.fmaf`).
 - The two pure expert-cache extent helpers were moved from
   `motif/tensor/expert_cache.loom` into `program/model/expert_storage.cxx` so
   they share the model geometry and keep pure effect contracts.
+- `program/service/qwen_sparse/{routing,expert_cache,gdn}.cxx` — routed/shared
+  projection and top-k selection, expert-cache route planning/combine kernels,
+  and Gated DeltaNet convolution/recurrence/gating/quantization kernels.
+  `vector_math.loom` was removed; vector exp/SiLU/FMA now use the C++ vector
+  facade.
 - Service storage/control/speculation and epoch-packet plumbing moved to
   `program/service/qwen3_8/{storage,speculation,epoch_target,chat_v2}.cxx` and
   `program/service/qwen_sparse/{work,pages}.cxx`, sharing
@@ -47,7 +50,9 @@ helper across the 2048/4096/512/route variants.
 
 ## Still Loom IR text
 
-- `program/service/qwen_sparse/{decode,routing,expert_cache,gdn}.loom`
+- `program/service/qwen_sparse/decode.loom` (large command program; configured
+  kernels are defined across other translation units and need a shared
+  kernel/config declaration pattern before conversion)
 - `program/service/qwen3_8/chat_qwen3coder.loom` (generated template/tool
   parser; intentionally not hand-translated)
 - `program/model/weights.loom` (runtime parameter-policy loader consumes Loom
@@ -62,9 +67,10 @@ helper across the 2048/4096/512/route variants.
   declarations. Transliteration is manual/source-level.
 - The C++ frontend has vector arithmetic, conversions, reductions, compares,
   selects, loads/stores, collectives, barriers, views, workgroup storage, and
-  templates. It does not currently expose source spellings for vector
-  transcendental/FMA operations (`vector.expf`, `vector.fmaf`), so those are
-  isolated behind `vector_math.loom` helpers where needed.
+  templates. The local `hrx-system` branch
+  `experiment/cxx-qwen-sparse-facades` (`ad1e21cf40`) adds portable C++
+  projections for `vector.expf`/`vector.siluf` (including `afn`) and
+  `vector.fmaf`, removing the `vector_math.loom` helper island.
 - C++ `for` loops with runtime step become `scf.while`. Current full-model
   samples still match the published single-stream benchmark within run noise,
   but hot kernels should be checked individually if this is revisited.
@@ -74,40 +80,35 @@ helper across the 2048/4096/512/route variants.
   instead of emitting `config.get`; this ignored the model-card override
   (`retained = 256`) and caused a runtime device fault. Expert providers now
   live in `expert_storage.cxx`, separate from `config.cxx`.
-- Pure effect contracts matter across translation units. C++ definitions do not
-  carry source-level `pure` annotations, so a pure `.loom` caller requires
-  either a same-module pure-compatible body or a pure declaration contract.
-  Keeping pure helpers together and avoiding template.apply inside helpers
-  required by pure callers fixed registration-time effect verification. Static
-  `LOOM_INLINE` helpers in the same C++ translation unit are inferred as pure
-  enough for command/launch-config regions, while calls to declarations from
-  another translation unit remain unknown-effect calls. `capture.cxx` therefore
-  keeps its capture-shape helper local; the `qwen38.epoch.target` and
-  `qwen38.epoch.stages` providers still preserve their template boundaries.
-- `target.execution.unit.count` remains unavailable in C++ (tracked upstream),
-  so routing/expert-cache/GDN kernels that size grids from it stay in Loom
-  until that facade exists or a source spelling is added.
-- Launch configuration cannot call a `LOOM_TEMPLATE_DECL` family because the
-  imported `template.apply` has unknown effects in the configuration region.
-  Capture's PLE-history kernel uses the package's fixed 2048 hidden geometry
-  for its 16-group configuration while still applying `qsa.dimensions` in the
-  kernel body.
+- Pure/readonly effect contracts are explicit in C++ through `[[loom::pure]]`
+  and `[[loom::readonly]]` on ordinary declarations/definitions and template
+  families/providers (added on the local `hrx-system` branch). Cross-TU
+  declarations and `template.apply` now preserve those contracts, which lets
+  launch configurations, commands, and pure helpers call them directly. This
+  replaced the earlier inline-helper workarounds for routing, expert-cache,
+  and GDN.
+- `loom::target::execution::unit_count()` is available on the local
+  `hrx-system` branch and imports as `target.execution.unit.count`; routing,
+  expert-cache, and GDN grid sizing now use it directly from C++.
 - `buffer::constant` + `buffer::root` gives a typed immutable buffer for UTF-8
   strings; `ConstBytes` parameters map to ordinary Loom `buffer` values so
   host/service code can stay const-correct in C++.
-- Inline Low assembly is intentionally target/descriptor-specific and does not
-  replace the small target-neutral `vector_math.loom` helpers for
-  `vector.expf`/`vector.fmaf`; using it there would make model source depend on
-  gfx11 descriptors. The tiny Loom helper remains the portable choice.
+- Inline Low assembly remains intentionally target/descriptor-specific; it is
+  not needed for the vector math now that the portable C++ intrinsics cover
+  exp, SiLU, and FMA.
 
 ## Validation on this branch
 
-- Full kernel unit suite: 55 checks pass with the new C++ sources.
-- Full-model test server (`model.json`, `paged-chat`, 44 GiB pool) after the
-  service C++ conversions: registration/parameters ready and `smoke_chat.py`
-  passed after each service batch.
-- Earlier full-model boundary validation: `prefill_boundary.py` passed
-  (383/384/383/382/385/400/500 tokens).
+- Validation of the routing/expert-cache/GDN conversion used the locally built
+  `hrx-system` branch binaries (`loom-import-cxx`, `loom-link`, `loom-test`,
+  `loom-serve`) rather than the older SDK venv binaries.
+- Full kernel unit suite: all tests pass with the new C++ sources, including
+  routing, expert-cache, and GDN guards/numerics.
+- Full-model test server (`model.json`, `paged-chat`, 44 GiB pool) with the
+  branch toolchain: registration/parameters ready, `smoke_chat.py` passed, and
+  `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens).
+- The `hrx-system` facade branch itself passes all 424 `loom/src/loom/import/cxx`
+  tests (including new target-query, vector-math, and effect-contract tests).
 - Single-stream benchmark with `max_tokens=1024`, after attention and expert
   conversion: turn-2 TTFT `5.354 s`, prefill `199.7 tok/s`, aggregate output
   `44.86 tok/s` (published baseline: `6.379 s`, `167.6 tok/s`, `39.75 tok/s`).
@@ -125,7 +126,11 @@ the tuned schedules are preserved, but naming (`Float8`, `OnlineState`,
 Service host logic benefits similarly: `storage.cxx`, `prepare.cxx`,
 `encode.cxx`, `media.cxx`, `chat_policy.cxx`, and `epoch.cxx` read much more
 directly than their SSA-heavy Loom originals, especially multi-result setup and
-packet offset math. `work.cxx` and `pages.cxx` expose epoch offsets and
+packet offset math. `routing.cxx`, `expert_cache.cxx`, and `gdn.cxx` replace
+the most intricate IR programs with named projections, helpers, and explicit
+vector math; the remaining differences are mostly C++ `scf.while` lowering for
+runtime-step loops and extra source-level range assumptions required by the
+verifier. `work.cxx` and `pages.cxx` expose epoch offsets and
 token-binding math directly. The converted C++ service files remain large
 where they mirror many layout offsets or explicit branch/loop-carried results,
 but comments and named records carry the structure better than numbered SSA
@@ -143,11 +148,12 @@ The C++ frontend gaps found during this port are tracked in
 
 ## Next steps if the experiment continues
 
-1. Service plumbing under `program/service/` (except generated chat templates)
-   where C++ is clearer; keep the runtime-loaded `weights.loom` policy as Loom
-   unless the policy loader gains C++ policy support or a generated-artifact
-   step is added.
-2. Ask upstream whether C++ source should expose vector math/FMA intrinsics and
-   a runtime-step counted loop spelling; both currently need workarounds.
-3. If this branch is retained, run controlled A/B benchmark repetitions and
-   compare compile reports/resource usage for attention/experts.
+1. Review the local `hrx-system` facade branch with the human before pushing or
+   opening upstream issues/PRs; decide whether to add a shared kernel/config
+   declaration header for `decode.loom`.
+2. Treat generated `chat_qwen3coder.loom` separately with a principled
+   generator/upstream approach; keep runtime-loaded `weights.loom` as Loom
+   unless policy loading gains C++ support or a generated-artifact step.
+3. Run controlled A/B benchmark repetitions with the new branch toolchain and
+   compare compile reports/resource usage for attention, routing, experts, and
+   GDN.

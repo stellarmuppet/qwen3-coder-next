@@ -32,11 +32,13 @@ const Index runner_qwen38_mixed_inputs{0};
 
 // --- Geometry providers --------------------------------------------------
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_dimensions)
 QwenDimensions qwen_dimensions_provider() {
   return {Index{2048}, Index{16}};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_stack)
 QwenStack qwen_stack_provider() {
   // Twelve architectural groups, each holding three Gated DeltaNet layers and
@@ -44,11 +46,13 @@ QwenStack qwen_stack_provider() {
   return {Index{12}, Index{32}};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_key_head)
 Index qwen_key_head_provider(Index value_head) {
   return value_head / Index{2};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_experts)
 QwenExperts qwen_expert_shape_provider() {
   // 512 routed experts, top-10, intermediate width 512.
@@ -56,6 +60,7 @@ QwenExperts qwen_expert_shape_provider() {
           Index{QwenExpertChannels}};
 }
 
+[[loom::pure]]
 LOOM_TEMPLATE_DEF(qwen_uses_dflash)
 bool qwen_uses_dflash_provider() {
   return false;

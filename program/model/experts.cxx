@@ -706,7 +706,7 @@ void qwen_experts_combine(
       Float8 rf = loom::convert<Float8>(rv);
       float wt = loom::view::load(wview, tok, r);
       Float8 wv = wt;
-      acc = qwen_vector_fmaf(rf, wv, acc);
+      acc = loom::vector::fmaf(rf, wv, acc);
     }
     BFloat8 packed = loom::convert<BFloat8>(acc);
     loom::vector::store(packed, oview, loom::type::indices{tok, chunk});

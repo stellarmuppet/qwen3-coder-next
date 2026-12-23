@@ -31,10 +31,4 @@ using F8x4 = loom::type::float8_e4m3fn_t __attribute__((ext_vector_type(4)));
 [[loom::symbol("qwen_coder_workgroup_count")]] Index
 qwen_workgroup_count(Index work, Index per_worker);
 
-[[loom::symbol("qwen_coder_vector_expf_afn")]] Float4
-qwen_vector_expf(Float4 value);
-
-[[loom::symbol("qwen_coder_vector_fmaf")]] Float8
-qwen_vector_fmaf(Float8 a, Float8 b, Float8 c);
-
 #endif  // QWEN3_CODER_NEXT_LOOM_MODEL_MATH_H_

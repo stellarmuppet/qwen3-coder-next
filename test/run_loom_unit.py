@@ -35,13 +35,11 @@ DEFAULT_CONFIGS = [
 LIBRARIES = {
     "linear": [
         "program/model/linear.cxx",
-        "program/model/vector_math.loom",
         "program/model/config.cxx",
     ],
     "fusion": [
         "program/model/linear.cxx",
-        "program/model/vector_math.loom",
-        "program/service/qwen_sparse/gdn.loom",
+        "program/service/qwen_sparse/gdn.cxx",
         "program/service/qwen_sparse/work.cxx",
         "motif/sequence/qwen3_8/span.loom",
         "motif/tensor/gated_delta.loom",
@@ -49,14 +47,13 @@ LIBRARIES = {
     ],
     "attention": [
         "program/model/attention.cxx",
-        "program/model/vector_math.loom",
         "program/service/qwen_sparse/pages.cxx",
         "program/service/qwen_sparse/work.cxx",
         "motif/sequence/qwen3_8/span.loom",
         "program/model/config.cxx",
     ],
     "gdn": [
-        "program/service/qwen_sparse/gdn.loom",
+        "program/service/qwen_sparse/gdn.cxx",
         "program/service/qwen_sparse/work.cxx",
         "motif/sequence/qwen3_8/span.loom",
         "motif/sequence/qwen3_8/packet.loom",
@@ -65,11 +62,10 @@ LIBRARIES = {
     ],
     "experts": [
         "program/model/experts.cxx",
-        "program/model/vector_math.loom",
         "program/model/config.cxx",
     ],
     "expert_cache": [
-        "program/service/qwen_sparse/expert_cache.loom",
+        "program/service/qwen_sparse/expert_cache.cxx",
         "motif/tensor/expert_cache.loom",
         "motif/tensor/expert_routes.loom",
         "program/model/config.cxx",
@@ -78,7 +74,7 @@ LIBRARIES = {
         "motif/sequence/qwen3_8/span.loom",
     ],
     "routing": [
-        "program/service/qwen_sparse/routing.loom",
+        "program/service/qwen_sparse/routing.cxx",
         "program/service/qwen_sparse/work.cxx",
         "motif/sequence/qwen3_8/span.loom",
         "program/model/config.cxx",

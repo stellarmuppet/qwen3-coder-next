@@ -157,62 +157,72 @@ struct ExpertCacheExtentResult {
 
 // --- Template families ---------------------------------------------------
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qsa.dimensions") QwenDimensions qwen_dimensions();
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.stack") QwenStack qwen_stack();
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.key_head") Index qwen_key_head(Index value_head);
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.experts") QwenExperts qwen_experts();
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.uses_dflash") bool qwen_uses_dflash();
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.expert_storage")
 QwenExpertStorage qwen_expert_storage(Index tokens);
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.expert.bounds")
 QwenExpertBounds qwen_expert_bounds();
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.expert.records")
 QwenExpertRecords qwen_expert_records(Index tokens, Index verification);
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.expert.strides")
 QwenExpertStrides qwen_expert_strides(Index gate_bytes, Index down_bytes);
 
+[[loom::pure]]
 LOOM_TEMPLATE_DECL("qwen_sparse.expert.placement")
 QwenExpertPlacement qwen_expert_placement();
 
 // --- Model layout helpers ------------------------------------------------
 
-[[loom::symbol("qwen_sparse.layers")]] QwenLayers qwen_layers();
+[[loom::pure]] [[loom::symbol("qwen_sparse.layers")]] QwenLayers qwen_layers();
 
-[[loom::symbol("qwen_sparse.planes")]] QwenPlanes qwen_planes(Index pool);
+[[loom::pure]] [[loom::symbol("qwen_sparse.planes")]] QwenPlanes qwen_planes(Index pool);
 
-[[loom::symbol("qwen_sparse.gdn_layout")]] QwenGdnLayout qwen_gdn_layout();
+[[loom::pure]] [[loom::symbol("qwen_sparse.gdn_layout")]] QwenGdnLayout qwen_gdn_layout();
 
-[[loom::symbol("qwen_coder_activation_bytes")]] Offset
+[[loom::pure]] [[loom::symbol("qwen_coder_activation_bytes")]] Offset
 qwen_activation_bytes(Index capacity);
 
-[[loom::symbol("qwen_sparse.feature_origin")]] Offset
+[[loom::pure]] [[loom::symbol("qwen_sparse.feature_origin")]] Offset
 qwen_feature_origin(Index capacity);
 
 // --- Expert storage ------------------------------------------------------
 
-[[loom::symbol("expert_cache_extent")]] ExpertCacheExtentResult
+[[loom::pure]] [[loom::symbol("expert_cache_extent")]] ExpertCacheExtentResult
 expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes);
 
-[[loom::symbol("expert_cache_overflow")]] Index
+[[loom::pure]] [[loom::symbol("expert_cache_overflow")]] Index
 expert_cache_overflow(Index keys, Index retained, Index max_routes);
 
-[[loom::symbol("qwen_coder_expert_extent")]] Offset qwen_expert_extent();
+[[loom::pure]] [[loom::symbol("qwen_coder_expert_extent")]] Offset qwen_expert_extent();
 
-[[loom::symbol("qwen_coder_cache_extent")]] QwenCacheExtent
+[[loom::pure]] [[loom::symbol("qwen_coder_cache_extent")]] QwenCacheExtent
 qwen_cache_extent(Index host, Index retained);
 
-[[loom::symbol("qwen_coder_overflow_bytes")]] Offset
+[[loom::pure]] [[loom::symbol("qwen_coder_overflow_bytes")]] Offset
 qwen_overflow_bytes(Index tokens, Index retained);
 
-[[loom::symbol("qwen_coder_cache_bytes")]] QwenCacheBytes
+[[loom::pure]] [[loom::symbol("qwen_coder_cache_bytes")]] QwenCacheBytes
 qwen_cache_bytes(Index capacity);
 
 #endif  // QWEN3_CODER_NEXT_LOOM_MODEL_H_
