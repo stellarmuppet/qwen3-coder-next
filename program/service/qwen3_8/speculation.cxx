@@ -13,11 +13,6 @@ struct SpeculationStages {
   int verifier;
 };
 
-struct SpeculationChoice {
-  int target_width;
-  int neural_width;
-};
-
 [[loom::symbol("qwen38.speculation_origin")]] Offset
 qwen38_speculation_origin(Bytes state);
 [[loom::symbol("qwen38.proposal_level")]] int qwen38_proposal_level(int count);

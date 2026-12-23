@@ -33,6 +33,11 @@ struct EpochStages {
   int continuation;
 };
 
+struct SpeculationChoice {
+  int target_width;
+  int neural_width;
+};
+
 struct PrepareInputResult {
   Bytes tokens;
   long long count;
@@ -120,6 +125,34 @@ qwen38_kv_position(Index capacity, Bytes map, Offset origin, Index position,
 [[loom::symbol("qwen38_input_position")]] int
 qwen38_input_position(Index mixed, Index capacity, Bytes inputs, Index record,
                       Index lane, int linear_position);
+
+[[loom::symbol("qwen38.speculation_choose")]] SpeculationChoice
+qwen38_speculation_choose(Bytes state, Bytes plan, int first_count,
+                          int next_count, int media_count);
+
+[[loom::symbol("qwen38_packet_capacity")]] Index
+packet_capacity_from_bytes(Offset bytes);
+
+[[loom::symbol("qwen38_packet_selection_origin")]] Offset
+qwen38_packet_selection_origin(Index capacity);
+
+[[loom::symbol("qwen38_packet_eos_origin")]] Offset
+qwen38_packet_eos_origin(Index capacity);
+
+[[loom::symbol("qwen38_packet_bank_bytes")]] Offset
+qwen38_packet_bank_bytes(Index capacity);
+
+[[loom::symbol("qwen38_packet_indices_origin")]] Offset
+qwen38_packet_indices_origin(Index capacity);
+
+[[loom::symbol("qwen38_packet_policy_origin")]] Offset
+qwen38_packet_policy_origin(Index capacity);
+
+[[loom::symbol("qwen38_packet_identity_origin")]] Offset
+qwen38_packet_identity_origin(Index capacity);
+
+[[loom::symbol("qwen38_packet_bytes")]] Offset
+qwen38_packet_bytes(Index capacity);
 
 [[loom::symbol("qwen38_packet_options_origin")]] Offset
 qwen38_packet_options_origin(Index capacity);

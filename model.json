@@ -158,7 +158,15 @@
             }
           ]
         },
-        "program/service/qwen3_8/encode.loom",
+        {
+          "path": "program/service/qwen3_8/encode.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         "program/service/qwen3_8/epoch.loom",
         {
           "path": "program/service/qwen3_8/epoch_target.cxx",
@@ -178,7 +186,15 @@
             }
           ]
         },
-        "program/service/qwen3_8/media.loom",
+        {
+          "path": "program/service/qwen3_8/media.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         {
           "path": "program/service/qwen3_8/publish.cxx",
           "format": "cxx",
