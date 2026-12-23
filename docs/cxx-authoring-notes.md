@@ -67,7 +67,7 @@ helper across the 2048/4096/512/route variants.
   declarations. Transliteration is manual/source-level.
 - The C++ frontend has vector arithmetic, conversions, reductions, compares,
   selects, loads/stores, collectives, barriers, views, workgroup storage, and
-  templates. Local `hrx-system` `main` at `ad1e21cf40` (atop upstream
+  templates. Our `stellarmuppet/hrx-system` fork `main` at `ad1e21cf40` (atop upstream
   `ca2bea57ff`) adopts portable C++ projections for
   `vector.expf`/`vector.siluf` (including `afn`) and `vector.fmaf`, removing
   the `vector_math.loom` helper island.
