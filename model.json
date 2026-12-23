@@ -88,7 +88,18 @@
             }
           ]
         },
-        "program/model/experts.loom",
+        {
+          "path": "program/model/experts.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            },
+            {
+              "path": "program/model/model_math.h"
+            }
+          ]
+        },
         {
           "path": "program/model/head.cxx",
           "format": "cxx",

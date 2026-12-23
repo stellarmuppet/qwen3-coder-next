@@ -63,7 +63,8 @@ LIBRARIES = {
         "program/model/config.cxx",
     ],
     "experts": [
-        "program/model/experts.loom",
+        "program/model/experts.cxx",
+        "program/model/vector_math.loom",
         "program/model/config.cxx",
     ],
     "expert_cache": [
