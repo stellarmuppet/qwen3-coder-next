@@ -236,40 +236,95 @@ Kernel-level `loom-benchmark --measure=dispatch_complete` comparison at
 `536.14 -> 29.14 us` (~18.4x); one-token decode at position 4095 `46.41 us`
 for the new pipeline; 384-token prefill `2053.27 -> 291.54 us` (~7.0x).
 
-## Block-scaled 8-bit KV cache
+## 8-bit KV cache: page-affine K, block-scaled V
 
-A bake-off of 8-bit KV encodings (`scratch/qwen_tests/kv_quant_bakeoff.py`)
-compared per-head INT8, E4M3, normalized finite E3M4 mini-float, and
-block-scaled INT8 across Gaussian, heavy-tail, channel-outlier, and
-token-scaled distributions. Block-scaled INT8 with 32-channel blocks and BF16
-scales beat E4M3 and E3M4 on attention output error (mean relative L2 0.02415
-vs 0.05366 and 0.02977) and was selected as the production KV format:
+The original synthetic bake-off selected block-scaled INT8 (32-channel blocks,
+BF16 scales) over per-head INT8, E4M3, and E3M4. Real Qwen3-Coder-Next-FP8
+captures from two prompts later showed the failure mode that synthetic data
+missed: K has large persistent per-channel offsets and channel-specific
+outliers (max/median channel RMS ~5.6-5.8x within a head; DC-offset RMS about
+0.74-0.84 of centered RMS; top-10 outlier channels shared between the two KV
+heads only ~2.1-2.5/10). Overall KV-head RMS was almost equal (~1.01x), so
+head-wise scope was already right; the loss was within-head block scaling.
 
-- Signed symmetric INT8 codes, `scale = block_absmax / 127`, clamp `[-127,127]`
-- 32-channel blocks, scales stored as BF16
-- Per-token row: `1024 x i8` codes (K h0, K h1, V h0, V h1) followed by
-  `32 x bf16` scales (K h0 blocks, K h1 blocks, V h0 blocks, V h1 blocks) =
-  `1088` bytes
-- Cache page: 64 tokens x 12 attention layers = `835,584` bytes of live data,
-  padded to `851,968` bytes (`13 x 64 KiB`) per page so every elastic virtual
-  mapping range is aligned; one 256K stream is `3.25 GiB` vs `6.0 GiB` BF16
-  (two streams `6.5 GiB` vs `12.0 GiB`)
-- `prepare.loom` geometry now uses one packed cache region over all 12
-  attention layers per 64-token page; `decode.loom` layer offsets are
-  `group * 69,632` bytes within each page
-- `qwen_coder_attn_kv_prepare_block8` computes K/V block absmax with 32-lane
-  subgroup reductions, stores BF16 scales from subgroup leaders, and writes
-  rounded/clamped INT8 codes
-- `qwen_coder_attention_partial_block8` loads code vectors and BF16 block
-  scales, dequantizes into F32 shared K/V tiles, and retains the existing
-  GQA-coalesced split-K online-softmax and merge kernels
-- The original BF16 preparation and attention kernels remain available as
-  unit-test references; production serving uses the block8 path
+Real-activation measured comparison (two prompts, actual causal attention on
+32 query positions/layer in the second half; average relative L2):
 
-At 4096-token context and one live token, `loom-benchmark` measured the
-GQA-coalesced attention pipeline at `44.23 us` (BF16 cache) vs `45.02 us`
-(block8 cache), ~1.8% kernel overhead in exchange for half the KV residency
-and traffic.
+| Scheme (K changed, V unchanged block-32) | Attention out | Logit RMSE | Bytes/token/layer |
+|---|---:|---:|---:|
+| Previous block-32 symmetric K | 0.00394 | 0.01188 | 1088 |
+| Static calibrated per-channel K (affine) | 0.02561 | 0.07429 | 1088 |
+| Block-32 affine K | 0.00335 | 0.00917 | 1120 |
+| Hadamard rotation + centering K | 0.00304 | 0.00725 | 1088 |
+| **Per-channel affine K, 64-token page groups** | **0.00275** | **0.00589** | **1088** |
+
+The static calibrated per-channel variant (KVQuant-style stale scales without
+outlier handling) degraded badly when channel ranges shifted between prefixes,
+so the production design uses online page-group sealing. It cuts attention
+output error by ~30%, logit RMSE by ~50%, and probability TV by ~53% while
+keeping the cache at `1088 B/token/layer`; V remains unchanged.
+
+Format and layout:
+
+- **K**: per KV head and channel, signed affine INT8 over each 64-token logical
+  page group. `scale = (max-min)/255`, `zero = min + 128*scale`, BF16 scale and
+  zero, clamp `[-128,127]`, reconstruction `code*scale + zero`. Constant
+  channels store `scale=0` and reconstruct via `zero`.
+- **V**: unchanged per token, per KV head, per 32-channel block symmetric INT8
+  (`scale = absmax/127`, BF16 scale, clamp `[-127,127]`).
+- Each layer plane is still `69,632` bytes per 64-token page:
+  - K codes `[64][512] i8` = 32,768 B
+  - V codes `[64][512] i8` = 32,768 B
+  - V scales `[64][16] bf16` = 2,048 B (32 B/token)
+  - K affine table `512 x (bf16 scale, bf16 zero)` = 2,048 B
+- Cache page remains 12 layers x 69,632 B live data padded to `851,968` bytes
+  (`13 x 64 KiB`) for elastic virtual-mapping alignment; per-token K+V storage
+  is unchanged at 1,088 B/token/layer.
+- `qwen_coder_attn_kv_prepare_block8` computes rotated BF16 K into the epoch
+  scratch and immediately publishes V into the page. It writes no K codes.
+- `qwen_coder_attn_kv_seal_block8` runs after prepare for each attention layer:
+  - active token at `pos % 64 == 63` seals its full page, reducing per channel
+    across the page's 64 K values (active scratch for this epoch, persistent
+    BF16 staging for earlier epochs) and writing K codes/affine table plus a
+    sealed flag byte in the page padding (`page_base + 835,584 + layer`);
+  - the tail token of each row with a partial page clears the sealed flag and
+    commits that page's active BF16 K rows into persistent staging.
+- Persistent BF16 K staging (`12 layers x 64 tokens x 512 channels x bf16 =
+  786,432 B/row`) is appended to the row-table root after the row records and
+  page maps, so it is fully backed by the text service and survives across
+  epochs. It adds ~0.75 MiB per row (6 MiB at `rows=8`) outside the KV pool.
+- `qwen_coder_attention_partial_block8` checks the sealed flag per page:
+  sealed pages dequantize K via the per-channel affine table; partial pages
+  read BF16 K from row staging. V always dequantizes from its per-token block
+  scales in the reintegrated plane.
+- Old BF16 preparation/attention kernels remain in-tree as unit-test oracles.
+
+Unit coverage (`test/loom/kv_block8_test.loom`, 6 cases) includes full-page
+affine K/V vs BF16, full/partial/multi-page attention differentials, split
+epoch vs single epoch bitwise equality across a page seal, multi-row mapping
+layout, row reuse with stale staging, and 64-byte end guards; access-sanitized
+runs pass.
+
+Local `loom-benchmark --measure=dispatch_complete` results on gfx11 (batch 32,
+50 batches; pool/context 4096; production-shaped width 512):
+
+- `attn_kv_prepare_block8`: decode 2.93 -> **2.51 us**; 384-token prefill
+  7.34 -> **6.82 us**.
+- `attn_kv_seal_block8`: decode commit **3.33 us/layer/token**; full page seal
+  **80.31 us/layer** (amortized ~15 us/layer/token over 64 tokens); 384-token
+  prefill (6 page seals, grid 256) **256.13 us/layer**.
+- Attention+merge: 4096-token decode sealed pages 36.90 -> **37.98 us**
+  (+2.9%), partial-page path **36.13 us** (-2.1%); 384-token prefill
+  374.20 -> **366.15 us** (-2.2%).
+- Compile report: attention occupancy unchanged at 37% (LDS-limited); VGPR
+  52 -> 56, SGPR 32 -> 34.
+
+Full-model validation: test server `smoke_chat.py`, `prefill_boundary.py`
+(383/384/383/382/385/400/500 prompt tokens plus post-request chats), and
+single/two-stream 128-token generation (including page-boundary decode and two
+concurrent rows) pass. Quick same-card A/B against the pre-change C++ main
+source stayed within noise (single wall 6.126 -> 6.170 s, two-stream wall
+8.905 -> 8.810 s; turn-2 prefill ~+1.5% each way; 204 W cap preserved).
 
 ## Prefill optimization pass
 
@@ -343,14 +398,15 @@ Checked on the W7900 development host (`amdgpu://1`, `40gib` device pool):
 - Profiling-style throughput on the 289-token tool prompt was ~114 prompt
   tok/s (~2.5 s prefill) and ~31 decode tok/s; short prompts prefill at
   ~90-105 tok/s and decode at ~35-41 tok/s.
-- Kernel unit suite passes 55 `check.case` checks via
+- Kernel unit suite passes 62 `check.case` checks via
   `python3 test/run_loom_unit.py --device=amdgpu://1`: BF16 linear numerics
   and guards, native FP8 linear numerics and guards (including seven-token
   grouped dense cases with tail guards plus one-token scalar cases),
   rmsnorm/swiglu/GDN-gate fused-vs-sequential bitwise checks, embedding/norm/
   quantization/GDN-layout guards, attention prepare/read/paged-KV guards, the
   tiled GQA attention differential across pages and split partitions, the
-  block-scaled KV preparation/differential tests with exact-end guards, GDN
+  page-affine K / block-scaled V preparation, sealing, partial-page staging and
+  differential tests with exact-end guards, GDN
   convolve/recur/gate guards, routed-expert numeric plus live-8 multi-route
   and gate/up/down spill paths and combine, expert-cache route/fill roundtrip,
   capacity guards, and rows-8 full/tail route grouping, routing, output-row

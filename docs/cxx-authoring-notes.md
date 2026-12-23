@@ -24,7 +24,7 @@ context is tracked in issue
 - `program/model/prepare.cxx` — coefficient widening/norm/decay preparation and
   its command program.
 - `program/model/attention.cxx` — query/KV preparation, BF16 paged attention,
-  page-split partials/merge, and block-scaled INT8 KV preparation/partials.
+  page-split partials/merge, and 8-bit page-affine K / block-scaled V preparation, sealing, and partials.
 - `program/model/experts.cxx` — routed-expert gate/up/down, combine, and shared
   route scheduling helpers.
 - `program/model/linear.cxx` — block quantization, all five dense FP8

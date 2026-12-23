@@ -42,8 +42,9 @@ from the [hrx-system](https://github.com/ROCm/hrx-system) stack:
   (`retained = 256`) and transient spill slots; dense/shared/embedding/head
   weights stay resident on the GPU.
 - GQA-coalesced tiled paged attention with FlashDecoding-style split-K decode,
-  online softmax, and a block-scaled INT8 KV cache (32-channel blocks, BF16
-  scales, packed 1088-byte rows).
+  online softmax, and an 8-bit KV cache: per-channel affine INT8 K over
+  64-token page groups (BF16 scale/zero) plus the existing per-token
+  32-channel symmetric INT8 V blocks, packed into the same 1088 bytes/token.
 - Token-grouped dense FP8 prefill and rows-8 shared-route routed-expert
   records, with scalar fast paths so decode stays fast. More details and
   benchmarks are in [`docs/porting-notes.md`](docs/porting-notes.md).
@@ -73,7 +74,7 @@ program/                         source programs
     layout.cxx                   model layer, plane, GDN, and cache layouts
     expert_storage.cxx           expert extent/layout and records config
     linear.cxx                   dense FP8, BF16, quantization, normalization
-    attention.cxx                paged GQA + block-scaled INT8 KV kernels
+    attention.cxx                paged GQA + 8-bit page-affine K / block V kernels
     experts.cxx                  routed expert gate/up/down + combine
     head.cxx                     output selection + sampling
     prepare.cxx                  coefficient widening/norm/decay preparation
@@ -217,10 +218,11 @@ The kernel checks build bytecode libraries under the git-ignored
 python3 test/run_loom_unit.py --device=amdgpu://1
 ```
 
-The current suite is 55 `check.case` checks covering the numerical paths,
-layout/storage guards, block-scaled INT8 KV preparation/differential attention,
-token-grouped FP8 prefill, live-8 shared-route expert math/cache routing, and
-more. Access-sanitized runs pass for the changed suites. The live regression
+The current suite is 62 `check.case` checks covering the numerical paths,
+layout/storage guards, 8-bit page-affine K / block V preparation, sealing,
+partial-page staging and differential attention, token-grouped FP8 prefill,
+live-8 shared-route expert math/cache routing, and more. Access-sanitized runs
+pass for the changed suites. The live regression
 suite also checks prompts at 383/384/385/400/500 tokens plus post-request chat
 health. Full validation records, kernel-level benchmark numbers, and the
 numerical contract live in [`docs/porting-notes.md`](docs/porting-notes.md).
@@ -235,9 +237,10 @@ numerical contract live in [`docs/porting-notes.md`](docs/porting-notes.md).
 - **Prefill granularity is 384 tokens** in the `paged-chat` preset, so longer
   prompts are processed in chunks; the boundary test exists specifically to
   catch regressions around that edge.
-- **The KV cache is intentionally block-scaled INT8** (32-channel blocks, BF16
-  scales) rather than BF16: the BF16 kernels remain in-tree as unit-test
-  references, while serving uses the quantized path validated against them.
+- **The KV cache is intentionally 8-bit** — K uses per-channel affine scales
+  over 64-token page groups, V keeps per-token 32-channel symmetric blocks —
+  rather than BF16: the BF16 kernels remain in-tree as unit-test references,
+  while serving uses the quantized path validated against them.
 - **Weights are not in this repo.** Fetch from Hugging Face and keep your
   checkpoint path outside git; see [`model.json`](model.json) and
   [`NOTICE`](NOTICE).

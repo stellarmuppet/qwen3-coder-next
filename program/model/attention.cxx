@@ -21,6 +21,63 @@ struct OnlineState {
   Float8 acc;
 };
 
+// --- 64-token KV page geometry -------------------------------------------
+// Each page holds 12 packed 69,632-byte attention planes. A plane stores:
+//   K codes    [64][512] i8     = 32,768 B
+//   V codes    [64][512] i8     = 32,768 B
+//   V scales   [64][16] bf16    =  2,048 B  (per-token 32-channel blocks)
+//   K scales   [512] bf16       =  1,024 B  (per-channel affine page scale)
+//   K zeros    [512] bf16       =  1,024 B  (per-channel affine page zero)
+// Total: 69,632 B, unchanged from the previous 64 x 1088 B row layout.
+static constexpr Index kKvPageTokens = Index{64};
+static constexpr Index kKvAttentionLayers = Index{12};
+static constexpr Index kKvChannels = Index{512};
+static constexpr Index kKvPageBytes = Index{851968};
+static constexpr Index kKvPlaneBytes = Index{69632};
+static constexpr Index kKvKCodeOffset = Index{0};
+static constexpr Index kKvVCodeOffset = Index{32768};
+static constexpr Index kKvVScaleOffset = Index{65536};
+static constexpr Index kKvKScaleOffset = Index{67584};
+static constexpr Index kKvKZeroOffset = Index{68608};
+static constexpr Index kKvStagingTokenBytes = Index{1024};
+static constexpr Index kKvStagingLayerBytes = Index{65536};
+static constexpr Index kKvStagingRowBytes = Index{786432};
+static constexpr Index kKvSealOffset = Index{835584};
+
+static LOOM_INLINE Index qwen_kv_layer_ordinal(Offset plane_origin) {
+  return loom::index::cast(plane_origin) / kKvPlaneBytes;
+}
+
+template <class MapView>
+static LOOM_INLINE Index qwen_token_position(MapView map, Index token) {
+  int word = loom::view::load(map, token, Index{0});
+  return loom::index::cast(word);
+}
+
+template <class MapView>
+static LOOM_INLINE Index qwen_token_row(MapView map, Index token) {
+  int word = loom::view::load(map, token, Index{1});
+  return loom::index::cast(word);
+}
+
+template <class MapView>
+static LOOM_INLINE int qwen_find_active_token(MapView map, Index tokens, Index row,
+                                              Index position, Index capacity) {
+  int found = -1;
+  for (Index j = Index{0}; j < tokens; j = j + Index{1}) {
+    loom::assume(loom::predicate::ge(j, 0));
+    loom::assume(loom::predicate::lt(j, capacity));
+    int row_word = loom::view::load(map, j, Index{1});
+    Index row_j = loom::index::cast(row_word);
+    int pos_word = loom::view::load(map, j, Index{0});
+    Index pos_j = loom::index::cast(pos_word);
+    if (row_j == row && pos_j == position) {
+      found = loom::index::cast<int>(j);
+    }
+  }
+  return found;
+}
+
 static LOOM_INLINE float qwen_rope_combine(bool low_half, float own,
                                            float other) {
   if (low_half) {
@@ -521,8 +578,8 @@ void qwen_attention_partial(
   auto partial_floats = loom::buffer::cast<float>(partials);
   auto partial_view = loom::buffer::view<loom::type::dynamic, 8, 258>(
       partial_floats, loom::type::indices{slots});
-  Index blocks_per_row = context / Index{64};
   Index block_count = pool / Index{64};
+  Index blocks_per_row = context / Index{64};
   auto* k_shared = loom::buffer::alloca<std::bfloat16_t,
                                           loom::memory_space::workgroup, 16>(
       4224u);
@@ -770,6 +827,10 @@ static loom::kernel::configuration configure_attn_kv_prepare_block8(
   return {{loom::index::cast<unsigned>(workers), 1u, 1u}, {256u, 1u, 1u}};
 }
 
+// Compute rotated BF16 K into the epoch scratch and quantize V per token and
+// 32-channel block into the page. K sealing/committing happens in the separate
+// page-aligned kernel below so full pages can be reduced per channel without a
+// cross-workgroup race during multi-page prefill epochs.
 [[loom::kernel(configure_attn_kv_prepare_block8),
   loom::symbol("qwen_coder_attn_kv_prepare_block8")]]
 void qwen_attn_kv_prepare_block8(
@@ -779,7 +840,9 @@ void qwen_attn_kv_prepare_block8(
     loom::type::buffer<const float> norm_weight,
     loom::type::buffer<unsigned char> state,
     loom::type::buffer<unsigned char> rows,
-    loom::type::buffer<const int> mapping, Offset plane_origin) {
+    loom::type::buffer<const int> mapping,
+    loom::type::buffer<std::bfloat16_t> epoch_k,
+    Offset plane_origin) {
   auto capacity = flash_next_token_count;
   auto context = flash_next_context_capacity;
   auto pool = flash_next_pool_capacity;
@@ -805,8 +868,10 @@ void qwen_attn_kv_prepare_block8(
   auto vproj = loom::buffer::view<loom::type::dynamic, 512>(
       value_projection, loom::type::indices{capacity});
   auto weights = loom::buffer::view<256>(norm_weight, {});
-  Index block_count = pool / Index{64};
-  Index cache_bytes = block_count * Index{851968};
+  auto epoch_k_view = loom::buffer::view<loom::type::dynamic, 512>(
+      epoch_k, loom::type::indices{capacity});
+  Index block_count = pool / kKvPageTokens;
+  Index cache_bytes = block_count * kKvPageBytes;
   Index cache_half = cache_bytes / Index{2};
   auto codes_i8 = loom::buffer::cast<signed char>(state);
   auto scales_bf = loom::buffer::cast<std::bfloat16_t>(state);
@@ -825,7 +890,7 @@ void qwen_attn_kv_prepare_block8(
                                               loom::memory_space::workgroup,
                                               16>(256u);
   auto scratch = loom::buffer::view<256>(scratch_shared, {});
-  Index blocks_per_row = context / Index{64};
+  Index blocks_per_row = context / kKvPageTokens;
 
   for (Index task = worker; task < total; task = task + workers) {
     Index current = task;
@@ -847,6 +912,11 @@ void qwen_attn_kv_prepare_block8(
     float position = static_cast<float>(source_word);
     float weight = loom::view::load(weights, lane);
     float rotated = qwen_norm_rope(kf, weight, lane, position, scratch);
+    // Keep K in BF16 in the epoch scratch; the seal/commit kernel decides
+    // whether this token fills a page or belongs to the partial tail page.
+    auto k_packed = static_cast<std::bfloat16_t>(rotated);
+    loom::view::store(k_packed, epoch_k_view, tok, k_index);
+
     int pos_word = loom::view::load(map, tok, Index{0});
     Index pos = loom::index::cast(pos_word);
     loom::assume(loom::predicate::range(pos, 0, 262143));
@@ -862,77 +932,306 @@ void qwen_attn_kv_prepare_block8(
     Offset map_origin = loom::offset::cast(map_origin_safe);
     auto map_row = loom::buffer::view<loom::type::dynamic>(
         rows_i32, map_origin, loom::type::indices{blocks_per_row});
-    Index logical_block = pos / Index{64};
+    Index logical_block = pos / kKvPageTokens;
     loom::assume(loom::predicate::ge(logical_block, 0));
     loom::assume(loom::predicate::lt(logical_block, blocks_per_row));
-    Index within = pos % Index{64};
+    Index within = pos % kKvPageTokens;
     int page_word = loom::view::load(map_row, logical_block);
     Index page = loom::index::cast(page_word);
     loom::assume(loom::predicate::ge(page, 0));
     loom::assume(loom::predicate::lt(page, block_count));
-    Index page_off = page * Index{851968};
-    Index within_off = within * Index{1088};
-    Index row_base0 = page_off + layer_offset;
-    Index row_base1 = row_base0 + within_off;
-    Index row_base = row_base1;
-    loom::assume(loom::predicate::ge(row_base, 0));
-    loom::assume(loom::predicate::lt(row_base, cache_bytes));
-    Index k_code_pos = row_base + k_index;
-    loom::assume(loom::predicate::ge(k_code_pos, 0));
-    loom::assume(loom::predicate::lt(k_code_pos, cache_bytes));
-    Index v_index = k_index + Index{512};
-    loom::assume(loom::predicate::ge(v_index, 0));
-    loom::assume(loom::predicate::lt(v_index, Index{1024}));
-    Index v_code_pos = row_base + v_index;
+    Index page_off = page * kKvPageBytes;
+    Index plane_base = page_off + layer_offset;
+    loom::assume(loom::predicate::ge(plane_base, 0));
+    loom::assume(loom::predicate::lt(plane_base, cache_bytes));
+    Index v_code_pos = plane_base + kKvVCodeOffset +
+                       within * kKvChannels + k_index;
+    Index cache_bytes_minus8 = cache_bytes - Index{8};
     loom::assume(loom::predicate::ge(v_code_pos, 0));
-    loom::assume(loom::predicate::lt(v_code_pos, cache_bytes));
-    Index scale_byte = row_base + Index{1024};
-    Index scale_half = scale_byte / Index{2};
-    Index head_scales = head * Index{16};
-    Index k_scale_idx = scale_half + head_scales + block;
-    loom::assume(loom::predicate::ge(k_scale_idx, 0));
-    loom::assume(loom::predicate::lt(k_scale_idx, cache_half));
-    Index v_scale_base = head_scales + Index{8};
-    Index v_scale_idx = scale_half + v_scale_base + block;
+    loom::assume(loom::predicate::le(v_code_pos, cache_bytes_minus8));
+    Index v_scale_idx = plane_base / Index{2} + kKvVScaleOffset / Index{2} +
+                        within * Index{16} + head * Index{8} + block;
     loom::assume(loom::predicate::ge(v_scale_idx, 0));
     loom::assume(loom::predicate::lt(v_scale_idx, cache_half));
 
-    auto k_packed = static_cast<std::bfloat16_t>(rotated);
-    float k_ref = static_cast<float>(k_packed);
     float v_ref = static_cast<float>(v_raw);
-    float k_abs = loom::scalar::absf(k_ref);
     float v_abs = loom::scalar::absf(v_ref);
-    float k_max = loom::kernel::subgroup::reduce::maxnumf(k_abs);
     float v_max = loom::kernel::subgroup::reduce::maxnumf(v_abs);
-    float k_scale_raw = k_max * 0.007874015748031496f;
     float v_scale_raw = v_max * 0.007874015748031496f;
-    auto k_scale_bf = static_cast<std::bfloat16_t>(k_scale_raw);
     auto v_scale_bf = static_cast<std::bfloat16_t>(v_scale_raw);
-    float k_scale = static_cast<float>(k_scale_bf);
     float v_scale = static_cast<float>(v_scale_bf);
-    bool k_nz = k_scale > 0.0f;
     bool v_nz = v_scale > 0.0f;
-    float k_safe = k_nz ? k_scale : 1.0f;
     float v_safe = v_nz ? v_scale : 1.0f;
-    float k_scaled = k_ref / k_safe;
     float v_scaled = v_ref / v_safe;
-    float k_clamped_hi = k_scaled > 127.0f ? 127.0f : k_scaled;
     float v_clamped_hi = v_scaled > 127.0f ? 127.0f : v_scaled;
-    float k_clamped = k_clamped_hi < -127.0f ? -127.0f : k_clamped_hi;
     float v_clamped = v_clamped_hi < -127.0f ? -127.0f : v_clamped_hi;
-    float k_rounded = loom::scalar::roundevenf(k_clamped);
     float v_rounded = loom::scalar::roundevenf(v_clamped);
-    int k_i32 = static_cast<int>(k_rounded);
     int v_i32 = static_cast<int>(v_rounded);
-    signed char k_code = static_cast<signed char>(k_i32);
     signed char v_code = static_cast<signed char>(v_i32);
-    loom::view::store(k_code, codes, k_code_pos);
     loom::view::store(v_code, codes, v_code_pos);
     if (sub_lane == Index{0}) {
-      loom::view::store(k_scale_bf, scales, k_scale_idx);
       loom::view::store(v_scale_bf, scales, v_scale_idx);
     }
     loom::kernel::workgroup::barrier();
+  }
+}
+
+// --- Page-aligned K sealing and partial-page commit -----------------------
+
+static loom::kernel::configuration configure_attn_kv_seal_block8(
+    Index active_tokens) {
+  auto capacity = flash_next_token_count;
+  loom::assume(loom::predicate::range(active_tokens, 0, capacity));
+  Index capped = loom::index::min(active_tokens, Index{256});
+  Index workers = loom::index::max(capped, Index{1});
+  return {{loom::index::cast<unsigned>(workers), 1u, 1u}, {128u, 1u, 1u}};
+}
+
+// A workgroup owns one active token. If the token closes a 64-token page it
+// computes per-channel affine K scales/zeros over the full page and seals K
+// codes into the page. Otherwise, if the token is the tail of its row/span,
+// it commits that partial page's active K rows into persistent BF16 staging.
+[[loom::kernel(configure_attn_kv_seal_block8),
+  loom::symbol("qwen_coder_attn_kv_seal_block8")]]
+void qwen_attn_kv_seal_block8(
+    loom::type::buffer<int> epoch,
+    loom::type::buffer<unsigned char> state,
+    loom::type::buffer<unsigned char> rows,
+    loom::type::buffer<const int> mapping,
+    loom::type::buffer<const std::bfloat16_t> epoch_k, Offset plane_origin) {
+  auto capacity = flash_next_token_count;
+  auto context = flash_next_context_capacity;
+  auto pool = flash_next_pool_capacity;
+  auto row_count = qwen_coder_rows;
+  auto header = loom::buffer::view<3>(epoch, {});
+  int word = loom::view::load(header, Index{0});
+  Index tokens = loom::index::cast(word);
+  loom::assume(loom::predicate::range(tokens, 0, capacity));
+  Index worker = static_cast<Index>(loom::kernel::workgroup::id.x);
+  Index workers = static_cast<Index>(loom::kernel::workgroup::count.x);
+  loom::assume(loom::predicate::ge(worker, 0));
+  loom::assume(loom::predicate::ge(workers, 0));
+  Index thread_raw = static_cast<Index>(loom::kernel::workitem::id.x);
+  loom::assume(loom::predicate::range(thread_raw, 0, 127));
+  Index thread = thread_raw;
+
+  Index block_count = pool / kKvPageTokens;
+  Index cache_bytes = block_count * kKvPageBytes;
+  Index cache_half = cache_bytes / Index{2};
+  auto codes_i8 = loom::buffer::cast<signed char>(state);
+  auto state_bf = loom::buffer::cast<std::bfloat16_t>(state);
+  auto codes = loom::buffer::view<loom::type::dynamic>(
+      codes_i8, loom::type::indices{cache_bytes});
+  auto state_bf_view = loom::buffer::view<loom::type::dynamic>(
+      state_bf, loom::type::indices{cache_half});
+  auto epoch_k_view = loom::buffer::view<loom::type::dynamic, 512>(
+      epoch_k, loom::type::indices{capacity});
+  Index blocks_per_row = context / kKvPageTokens;
+  Index staging_base_half =
+      (row_count * Index{40} + row_count * blocks_per_row * Index{4}) /
+      Index{2};
+  Index rows_half = staging_base_half +
+                    row_count * (kKvStagingRowBytes / Index{2});
+  auto rows_bf = loom::buffer::cast<std::bfloat16_t>(rows);
+  auto rows_bf_view = loom::buffer::view<loom::type::dynamic>(
+      rows_bf, loom::type::indices{rows_half});
+  auto rows_i64 = loom::buffer::cast<long long>(rows);
+  auto rows_i32 = loom::buffer::cast<int>(rows);
+  auto row_table = loom::buffer::view<loom::type::dynamic, 5>(
+      rows_i64, loom::type::indices{row_count});
+  auto map = loom::buffer::view<loom::type::dynamic, 4>(
+      mapping, loom::type::indices{capacity});
+  Index layer_offset = loom::index::cast(plane_origin);
+  Index layer_ordinal = qwen_kv_layer_ordinal(plane_origin);
+  auto* sources_ptr =
+      loom::buffer::alloca<int, loom::memory_space::workgroup, 16>(64u);
+  auto sources = loom::buffer::view<64>(sources_ptr, {});
+
+  for (Index task = worker; task < tokens; task = task + workers) {
+    Index tok = task;
+    loom::assume(loom::predicate::ge(tok, 0));
+    loom::assume(loom::predicate::lt(tok, capacity));
+    int pos_word = loom::view::load(map, tok, Index{0});
+    Index pos = loom::index::cast(pos_word);
+    loom::assume(loom::predicate::range(pos, 0, 262143));
+    loom::assume(loom::predicate::lt(pos, context));
+    int row_word = loom::view::load(map, tok, Index{1});
+    Index row = loom::index::cast(row_word);
+    loom::assume(loom::predicate::ge(row, 0));
+    loom::assume(loom::predicate::lt(row, row_count));
+    Index within = pos % kKvPageTokens;
+    bool is_full = within == (kKvPageTokens - Index{1});
+    bool is_tail = is_full == false;
+    if (is_tail) {
+      for (Index j = Index{0}; j < tokens; j = j + Index{1}) {
+        loom::assume(loom::predicate::lt(j, capacity));
+        int row_j_word = loom::view::load(map, j, Index{1});
+        Index row_j = loom::index::cast(row_j_word);
+        int pos_j_word = loom::view::load(map, j, Index{0});
+        Index pos_j = loom::index::cast(pos_j_word);
+        bool later = row_j == row && pos_j > pos;
+        if (later) {
+          is_tail = false;
+        }
+      }
+    }
+    if (is_full || is_tail) {
+      Index page_start = pos - within;
+      // Build the page-slot -> active-token-index map once per workgroup.
+      if (thread < kKvPageTokens) {
+        Index slot = thread;
+        Index target_pos = page_start + slot;
+        int found =
+            qwen_find_active_token(map, tokens, row, target_pos, capacity);
+        loom::view::store(found, sources, slot);
+      }
+      loom::kernel::workgroup::barrier();
+      Index row_map_word = row;
+      long long map_origin_word = loom::view::load(row_table, row_map_word, Index{4});
+      long long map_origin_safe = map_origin_word;
+      loom::assume(
+          loom::predicate::range(map_origin_safe, 0, 9223372036854775807LL));
+      Offset map_origin = loom::offset::cast(map_origin_safe);
+      auto map_row = loom::buffer::view<loom::type::dynamic>(
+          rows_i32, map_origin, loom::type::indices{blocks_per_row});
+      Index logical_block = page_start / kKvPageTokens;
+      loom::assume(loom::predicate::ge(logical_block, 0));
+      loom::assume(loom::predicate::lt(logical_block, blocks_per_row));
+      int page_word = loom::view::load(map_row, logical_block);
+      Index page = loom::index::cast(page_word);
+      loom::assume(loom::predicate::ge(page, 0));
+      loom::assume(loom::predicate::lt(page, block_count));
+      Index page_phys_base = page * kKvPageBytes;
+      Index plane_base = page_phys_base + layer_offset;
+      loom::assume(loom::predicate::ge(plane_base, 0));
+      loom::assume(loom::predicate::lt(plane_base, cache_bytes));
+      Index seal_flag_pos = page_phys_base + kKvSealOffset + layer_ordinal;
+      loom::assume(loom::predicate::ge(seal_flag_pos, 0));
+      loom::assume(loom::predicate::lt(seal_flag_pos, cache_bytes));
+      Index staging_row_half =
+          staging_base_half + row * (kKvStagingRowBytes / Index{2}) +
+          layer_ordinal * (kKvStagingLayerBytes / Index{2});
+
+      if (is_full) {
+        if (thread == Index{0}) {
+          signed char sealed = static_cast<signed char>(1);
+          loom::view::store(sealed, codes, seal_flag_pos);
+        }
+        // Each of 128 threads owns four consecutive channels of the 512-wide K.
+        for (Index channel_i = Index{0}; channel_i < Index{4};
+             channel_i = channel_i + Index{1}) {
+          Index channel = thread * Index{4} + channel_i;
+          loom::assume(loom::predicate::ge(channel, 0));
+          loom::assume(loom::predicate::lt(channel, Index{512}));
+          float xmin = 0.0f;
+          float xmax = 0.0f;
+          for (Index slot = Index{0}; slot < kKvPageTokens;
+               slot = slot + Index{1}) {
+            int found = loom::view::load(sources, slot);
+            bool active = found >= 0;
+            Index active_idx =
+                active ? loom::index::cast(found) : Index{0};
+            Index staging_idx = active
+                                    ? Index{0}
+                                    : staging_row_half + slot * kKvChannels +
+                                          channel;
+            loom::assume(loom::predicate::ge(active_idx, 0));
+            loom::assume(loom::predicate::lt(active_idx, tokens));
+            loom::assume(loom::predicate::ge(staging_idx, 0));
+            loom::assume(loom::predicate::lt(staging_idx, rows_half));
+            auto active_val =
+                loom::view::load(epoch_k_view, active_idx, channel);
+            auto staging_val = loom::view::load(rows_bf_view, staging_idx);
+            std::bfloat16_t packed = active ? active_val : staging_val;
+            float value = static_cast<float>(packed);
+            if (slot == Index{0}) {
+              xmin = value;
+              xmax = value;
+            } else {
+              xmin = loom::scalar::minnumf(xmin, value);
+              xmax = loom::scalar::maxnumf(xmax, value);
+            }
+          }
+          float scale_raw = (xmax - xmin) * 0.003921568627450980f;
+          float zero_raw = xmin + 128.0f * scale_raw;
+          auto scale_bf = static_cast<std::bfloat16_t>(scale_raw);
+          auto zero_bf = static_cast<std::bfloat16_t>(zero_raw);
+          float scale = static_cast<float>(scale_bf);
+          float zero = static_cast<float>(zero_bf);
+          bool nz = scale > 0.0f;
+          float safe = nz ? scale : 1.0f;
+          Index k_scale_idx = plane_base / Index{2} +
+                              kKvKScaleOffset / Index{2} + channel;
+          Index k_zero_idx = plane_base / Index{2} +
+                             kKvKZeroOffset / Index{2} + channel;
+          loom::assume(loom::predicate::ge(k_scale_idx, 0));
+          loom::assume(loom::predicate::lt(k_scale_idx, cache_half));
+          loom::assume(loom::predicate::ge(k_zero_idx, 0));
+          loom::assume(loom::predicate::lt(k_zero_idx, cache_half));
+          loom::view::store(scale_bf, state_bf_view, k_scale_idx);
+          loom::view::store(zero_bf, state_bf_view, k_zero_idx);
+          for (Index slot = Index{0}; slot < kKvPageTokens;
+               slot = slot + Index{1}) {
+            int found = loom::view::load(sources, slot);
+            bool active = found >= 0;
+            Index active_idx =
+                active ? loom::index::cast(found) : Index{0};
+            Index staging_idx = active
+                                    ? Index{0}
+                                    : staging_row_half + slot * kKvChannels +
+                                          channel;
+            loom::assume(loom::predicate::ge(active_idx, 0));
+            loom::assume(loom::predicate::lt(active_idx, tokens));
+            loom::assume(loom::predicate::ge(staging_idx, 0));
+            loom::assume(loom::predicate::lt(staging_idx, rows_half));
+            auto active_val =
+                loom::view::load(epoch_k_view, active_idx, channel);
+            auto staging_val = loom::view::load(rows_bf_view, staging_idx);
+            std::bfloat16_t packed = active ? active_val : staging_val;
+            float value = static_cast<float>(packed);
+            float scaled = (value - zero) / safe;
+            float hi = scaled > 127.0f ? 127.0f : scaled;
+            float lo = hi < -128.0f ? -128.0f : hi;
+            float rounded = loom::scalar::roundevenf(lo);
+            int code_i32 = static_cast<int>(rounded);
+            signed char code = static_cast<signed char>(code_i32);
+            Index code_pos = plane_base + kKvKCodeOffset +
+                             slot * kKvChannels + channel;
+            Index code_max = cache_bytes - Index{8};
+            loom::assume(loom::predicate::ge(code_pos, 0));
+            loom::assume(loom::predicate::le(code_pos, code_max));
+            loom::view::store(code, codes, code_pos);
+          }
+        }
+      } else {
+        if (thread == Index{0}) {
+          signed char unsealed = static_cast<signed char>(0);
+          loom::view::store(unsealed, codes, seal_flag_pos);
+        }
+        // Commit active rows of the partial tail page into persistent BF16
+        // staging. Slots from earlier epochs already have their committed values.
+        for (Index channel_i = Index{0}; channel_i < Index{4};
+             channel_i = channel_i + Index{1}) {
+          Index channel = thread * Index{4} + channel_i;
+          loom::assume(loom::predicate::ge(channel, 0));
+          loom::assume(loom::predicate::lt(channel, Index{512}));
+          for (Index slot = Index{0}; slot <= within; slot = slot + Index{1}) {
+            int found = loom::view::load(sources, slot);
+            if (found >= 0) {
+              Index active_idx = loom::index::cast(found);
+              loom::assume(loom::predicate::ge(active_idx, 0));
+              loom::assume(loom::predicate::lt(active_idx, tokens));
+              Index staging_idx = staging_row_half + slot * kKvChannels + channel;
+              loom::assume(loom::predicate::ge(staging_idx, 0));
+              loom::assume(loom::predicate::lt(staging_idx, rows_half));
+              auto packed = loom::view::load(epoch_k_view, active_idx, channel);
+              loom::view::store(packed, rows_bf_view, staging_idx);
+            }
+          }
+        }
+      }
+      loom::kernel::workgroup::barrier();
+    }
   }
 }
 
@@ -989,18 +1288,28 @@ void qwen_attention_partial_block8(
 
   auto qview = loom::buffer::view<loom::type::dynamic, 4096>(
       query, loom::type::indices{capacity});
-  Index block_count = pool / Index{64};
-  Index cache_bytes = block_count * Index{851968};
+  Index block_count = pool / kKvPageTokens;
+  Index cache_bytes = block_count * kKvPageBytes;
   Index cache_half = cache_bytes / Index{2};
   auto codes_i8 = loom::buffer::cast<signed char>(state);
   auto scales_bf = loom::buffer::cast<std::bfloat16_t>(state);
   auto code_view = loom::buffer::view<loom::type::dynamic>(
       codes_i8, loom::type::indices{cache_bytes});
-  auto scale_view = loom::buffer::view<loom::type::dynamic>(
+  auto state_bf_view = loom::buffer::view<loom::type::dynamic>(
       scales_bf, loom::type::indices{cache_half});
   Index layer_offset = loom::index::cast(plane_origin);
+  Index layer_ordinal = qwen_kv_layer_ordinal(plane_origin);
   auto rows_i64 = loom::buffer::cast<long long>(rows);
   auto rows_i32 = loom::buffer::cast<int>(rows);
+  Index blocks_per_row = context / kKvPageTokens;
+  Index staging_base_half =
+      (row_count * Index{40} + row_count * blocks_per_row * Index{4}) /
+      Index{2};
+  Index rows_half = staging_base_half +
+                    row_count * (kKvStagingRowBytes / Index{2});
+  auto rows_bf = loom::buffer::cast<std::bfloat16_t>(rows);
+  auto rows_bf_view = loom::buffer::view<loom::type::dynamic>(
+      rows_bf, loom::type::indices{rows_half});
   auto row_table = loom::buffer::view<loom::type::dynamic, 5>(
       rows_i64, loom::type::indices{row_count});
   auto map = loom::buffer::view<loom::type::dynamic, 4>(
@@ -1008,7 +1317,6 @@ void qwen_attention_partial_block8(
   auto partial_floats = loom::buffer::cast<float>(partials);
   auto partial_view = loom::buffer::view<loom::type::dynamic, 8, 258>(
       partial_floats, loom::type::indices{slots});
-  Index blocks_per_row = context / Index{64};
   auto* k_shared = loom::buffer::alloca<float,
                                           loom::memory_space::workgroup, 16>(
       4224u);
@@ -1062,7 +1370,9 @@ void qwen_attention_partial_block8(
     Index begin = loom::index::min(split * pages_per_split, page_count);
     Index end = loom::index::min(begin + pages_per_split, page_count);
     Index kv_head_base = kv_head * Index{256};
-    Index kv_scale_base = kv_head * Index{16};
+    Index staging_row_half =
+        staging_base_half + row * (kKvStagingRowBytes / Index{2}) +
+        layer_ordinal * (kKvStagingLayerBytes / Index{2});
     OnlineState state{neginf, 0.0f, z8};
 
     for (Index page_index = begin; page_index < end;
@@ -1073,10 +1383,15 @@ void qwen_attention_partial_block8(
       Index page = loom::index::cast(page_word);
       loom::assume(loom::predicate::ge(page, 0));
       loom::assume(loom::predicate::lt(page, block_count));
-      Index page_phys_base = page * Index{851968};
-      Index page_logical_base = page_index * Index{64};
+      Index page_phys_base = page * kKvPageBytes;
+      Index page_logical_base = page_index * kKvPageTokens;
       Index remaining = count - page_logical_base;
-      Index keys_in_page = loom::index::min(remaining, Index{64});
+      Index keys_in_page = loom::index::min(remaining, kKvPageTokens);
+      Index page_seal_pos = page_phys_base + kKvSealOffset + layer_ordinal;
+      loom::assume(loom::predicate::ge(page_seal_pos, 0));
+      loom::assume(loom::predicate::lt(page_seal_pos, cache_bytes));
+      signed char seal_word = loom::view::load(code_view, page_seal_pos);
+      bool page_sealed = seal_word != static_cast<signed char>(0);
       for (Index offset = Index{0}; offset < keys_in_page;
            offset = offset + Index{16}) {
         Index tile_remain = keys_in_page - offset;
@@ -1096,47 +1411,70 @@ void qwen_attention_partial_block8(
             Index channel = chunk * Index{8};
             loom::assume(loom::predicate::lt(channel, Index{256}));
             Index within = offset + r;
-            Index within_off = within * Index{1088};
-            Index row_base0 = page_phys_base + layer_offset;
-            Index row_base1 = row_base0 + within_off;
-            Index row_base = row_base1;
-            loom::assume(loom::predicate::ge(row_base, 0));
-            loom::assume(loom::predicate::lt(row_base, cache_bytes));
+            loom::assume(loom::predicate::lt(within, Index{64}));
+            Index plane_base = page_phys_base + layer_offset;
+            Index cache_bytes_minus8 = cache_bytes - Index{8};
+            Index cache_half_minus8 = cache_half - Index{8};
+            Index rows_half_minus8 = rows_half - Index{8};
+            loom::assume(loom::predicate::ge(plane_base, 0));
+            loom::assume(loom::predicate::lt(plane_base, cache_bytes));
             Index k_col = kv_head_base + channel;
             loom::assume(loom::predicate::lt(k_col, Index{512}));
-            Index k_code = row_base + k_col;
-            Index cache_bytes_minus8 = cache_bytes - Index{8};
-            loom::assume(loom::predicate::ge(k_code, 0));
-            loom::assume(loom::predicate::le(k_code, cache_bytes_minus8));
-            Index v_col = k_col + Index{512};
-            loom::assume(loom::predicate::lt(v_col, Index{1024}));
-            Index v_code = row_base + v_col;
+            if (page_sealed) {
+              Index k_code = plane_base + kKvKCodeOffset +
+                             within * kKvChannels + k_col;
+              loom::assume(loom::predicate::ge(k_code, 0));
+              loom::assume(loom::predicate::le(k_code, cache_bytes_minus8));
+              Index k_scale_idx = plane_base / Index{2} +
+                                  kKvKScaleOffset / Index{2} + k_col;
+              Index k_zero_idx = plane_base / Index{2} +
+                                 kKvKZeroOffset / Index{2} + k_col;
+              loom::assume(loom::predicate::ge(k_scale_idx, 0));
+              loom::assume(loom::predicate::le(k_scale_idx, cache_half_minus8));
+              loom::assume(loom::predicate::ge(k_zero_idx, 0));
+              loom::assume(loom::predicate::le(k_zero_idx, cache_half_minus8));
+              BFloat8 k_scale_b8 = loom::vector::load<BFloat8>(
+                  state_bf_view, loom::type::indices{k_scale_idx});
+              BFloat8 k_zero_b8 = loom::vector::load<BFloat8>(
+                  state_bf_view, loom::type::indices{k_zero_idx});
+              Int8Vector k_codes = loom::vector::load<Int8Vector>(
+                  code_view, loom::type::indices{k_code});
+              Float8 k_wide = loom::convert<Float8>(k_codes);
+              Float8 k_scale_vec = loom::convert<Float8>(k_scale_b8);
+              Float8 k_zero_vec = loom::convert<Float8>(k_zero_b8);
+              Float8 k_deq =
+                  loom::vector::fmaf(k_wide, k_scale_vec, k_zero_vec);
+              loom::vector::store(k_deq, k_tile,
+                                  loom::type::indices{r, channel});
+            } else {
+              Index staging_idx = staging_row_half +
+                                  within * kKvChannels + k_col;
+              loom::assume(loom::predicate::ge(staging_idx, 0));
+              loom::assume(loom::predicate::le(staging_idx, rows_half_minus8));
+              BFloat8 k_staging = loom::vector::load<BFloat8>(
+                  rows_bf_view, loom::type::indices{staging_idx});
+              Float8 k_deq = loom::convert<Float8>(k_staging);
+              loom::vector::store(k_deq, k_tile,
+                                  loom::type::indices{r, channel});
+            }
+            Index v_code = plane_base + kKvVCodeOffset +
+                           within * kKvChannels + k_col;
             loom::assume(loom::predicate::ge(v_code, 0));
             loom::assume(loom::predicate::le(v_code, cache_bytes_minus8));
-            Index scale_byte = row_base + Index{1024};
-            Index scale_half = scale_byte / Index{2};
             Index block_col = channel / Index{32};
-            Index k_scale_idx = scale_half + kv_scale_base + block_col;
-            loom::assume(loom::predicate::lt(k_scale_idx, cache_half));
-            Index v_scale_base = kv_scale_base + Index{8};
-            Index v_scale_idx = scale_half + v_scale_base + block_col;
+            Index v_scale_idx = plane_base / Index{2} +
+                                kKvVScaleOffset / Index{2} +
+                                within * Index{16} + kv_head * Index{8} +
+                                block_col;
+            loom::assume(loom::predicate::ge(v_scale_idx, 0));
             loom::assume(loom::predicate::lt(v_scale_idx, cache_half));
-            auto k_scale_b = loom::view::load(scale_view, k_scale_idx);
-            auto v_scale_b = loom::view::load(scale_view, v_scale_idx);
-            float k_scale_f = static_cast<float>(k_scale_b);
+            auto v_scale_b = loom::view::load(state_bf_view, v_scale_idx);
             float v_scale_f = static_cast<float>(v_scale_b);
-            Int8Vector k_codes = loom::vector::load<Int8Vector>(
-                code_view, loom::type::indices{k_code});
             Int8Vector v_codes = loom::vector::load<Int8Vector>(
                 code_view, loom::type::indices{v_code});
-            Float8 k_wide = loom::convert<Float8>(k_codes);
             Float8 v_wide = loom::convert<Float8>(v_codes);
-            Float8 k_scale_vec = k_scale_f;
             Float8 v_scale_vec = v_scale_f;
-            Float8 k_deq = k_wide * k_scale_vec;
             Float8 v_deq = v_wide * v_scale_vec;
-            loom::vector::store(k_deq, k_tile,
-                                loom::type::indices{r, channel});
             loom::vector::store(v_deq, v_tile,
                                 loom::type::indices{r, channel});
           }

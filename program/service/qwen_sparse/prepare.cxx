@@ -115,6 +115,7 @@ StorageValues text_storage(long long packet_capacity_arg,
   Offset c131072o{131072};
   Offset c13312o{13312};
   Offset c851968o{851968};
+  Offset c786432o{786432};
   Offset c256o{256};
   Offset c64o{64};
   Offset c40o{40};
@@ -160,9 +161,10 @@ StorageValues text_storage(long long packet_capacity_arg,
   long long with_writers = owners + rows;
   long long state_slots_i64 = pinned ? with_writers : rows;
   Index state_slots = loom::index::cast(state_slots_i64);
-  // Eight-bit block-scaled KV cache: 12 layers x 1088 bytes/token
-  // (1024 signed INT8 codes + 64 bytes of 32-channel BF16 scales), padded to
-  // 13 x 64 KiB per 64-token page so every virtual-mapping range is aligned.
+  // Eight-bit KV cache: 12 layers x 69,632 B per 64-token page, padded to
+  // 13 x 64 KiB per page so every virtual-mapping range is aligned. Each layer
+  // plane keeps 32 KiB K codes, 32 KiB V codes, 2 KiB per-token V scales, and
+  // 2 KiB page-level per-channel affine K scales/zeros.
   Offset pool_bytes = loom::index::scale(pool_index, c13312o);
   Offset row_bytes = loom::index::scale(state_slots, row_stride_final);
   Offset arena_bytes = pool_bytes + row_bytes;
@@ -173,7 +175,10 @@ StorageValues text_storage(long long packet_capacity_arg,
   Index blocks_per_row = context_index / c64;
   Offset map_bytes_real = loom::index::scale(blocks_per_row, c4o);
   Offset map_total_row = loom::index::scale(row_count, map_bytes_real);
-  Offset table_bytes = origin_bytes + map_total_row;
+  // BF16 K staging for each row's currently filling page follows the origin
+  // table and page maps in the separately backed row-table root.
+  Offset staging_bytes = loom::index::scale(row_count, c786432o);
+  Offset table_bytes = origin_bytes + map_total_row + staging_bytes;
   Offset token_bytes_i = loom::index::scale(packet_index, c8o);
   Offset output_bytes_i = loom::index::scale(packet_index, c4o);
   long long token_bytes = loom::offset::cast<long long>(token_bytes_i);

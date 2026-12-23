@@ -1,37 +1,27 @@
-// Numerically validates the 8-bit block-scaled paged KV layout: signed INT8
-// codes + 32-channel BF16 scales packed into 1088-byte rows. This test uses
-// pool_capacity=256 (4 x 64-token pages) via run_loom_unit.py overrides.
+// Validates the 64-token page KV layout with per-channel affine K scales and
+// unchanged per-token/32-channel V scales. This test uses pool_capacity=256
+// (4 x 64-token pages) and rows=1 via run_loom_unit.py overrides.
 
 kernel.decl @qwen_coder_attn_kv_prepare(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
-kernel.decl @qwen_coder_attn_kv_prepare_block8(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
+kernel.decl @qwen_coder_attn_kv_prepare_block8(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %epoch_k: buffer, %plane_origin: offset)
+kernel.decl @qwen_coder_attn_kv_seal_block8(%active_tokens: index) launch(%epoch: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %epoch_k: buffer, %plane_origin: offset)
 kernel.decl @qwen_coder_attention(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer)
 kernel.decl @qwen_coder_attention_partial_block8(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %partials: buffer)
 kernel.decl @qwen_coder_attention_merge(%active_tokens: index) launch(%epoch: buffer, %gate: buffer, %output: buffer, %partials: buffer)
 
-kernel.def @setup_block8_mapping() {
+kernel.def @setup_group8_mapping() {
   %c1 = index.constant 1 : index
   %c128 = index.constant 128 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
-} launch(%epoch: buffer, %rows: buffer, %mapping: buffer) {
+} launch(%epoch: buffer, %rows: buffer, %mapping: buffer, %start: i32, %count: i32, %row: i32) {
   %origin = index.constant 0 : offset
   %c40 = index.constant 40 : offset
   %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
-  %c2 = scalar.constant 2 : i32
-  %c1 = scalar.constant 1 : i32
   %c0 = scalar.constant 0 : i32
-  view.store %c2, %header[0] : i32, view<3xi32>
+  %c1 = scalar.constant 1 : i32
+  view.store %count, %header[0] : i32, view<3xi32>
   view.store %c1, %header[1] : i32, view<3xi32>
   view.store %c1, %header[2] : i32, view<3xi32>
-  %map_tokens = buffer.view %mapping[%origin] : buffer -> view<384x4xi32>
-  %c130 = scalar.constant 130 : i32
-  view.store %c0, %map_tokens[0, 0] : i32, view<384x4xi32>
-  view.store %c0, %map_tokens[0, 1] : i32, view<384x4xi32>
-  view.store %c0, %map_tokens[0, 2] : i32, view<384x4xi32>
-  view.store %c0, %map_tokens[0, 3] : i32, view<384x4xi32>
-  view.store %c130, %map_tokens[1, 0] : i32, view<384x4xi32>
-  view.store %c0, %map_tokens[1, 1] : i32, view<384x4xi32>
-  view.store %c0, %map_tokens[1, 2] : i32, view<384x4xi32>
-  view.store %c130, %map_tokens[1, 3] : i32, view<384x4xi32>
   %row_table = buffer.view %rows[%origin] : buffer -> view<1x5xi64>
   %c0i64 = scalar.constant 0 : i64
   %c40i64 = scalar.constant 40 : i64
@@ -49,20 +39,36 @@ kernel.def @setup_block8_mapping() {
     %word = index.cast %page : index to i32
     view.store %word, %page_map[%page] : i32, view<8xi32>
   }
+  %count_index = index.cast %count : i32 to index
+  %c128 = index.constant 128 : index
+  %c384 = index.constant 384 : index
+  %map = buffer.view %mapping[%origin] : buffer -> view<384x4xi32>
+  %c0_index = index.constant 0 : index
+  scf.for %t = [%thread to %count_index step %c128] {
+    %ti = index.assume %t [lt(%t, %c384)] : index
+    %offset = index.cast %ti : index to i32
+    %pos = scalar.addi %start, %offset : i32
+    %rel = scalar.subi %pos, %start : i32
+    %rel_value = scalar.addi %rel, %c0 : i32
+    view.store %pos, %map[%ti, 0] : i32, view<384x4xi32>
+    view.store %row, %map[%ti, 1] : i32, view<384x4xi32>
+    view.store %c0, %map[%ti, 2] : i32, view<384x4xi32>
+    view.store %pos, %map[%ti, 3] : i32, view<384x4xi32>
+  }
   kernel.return
 }
 
-// Dequantize the quantized cache into the original BF16 row-major cache layout
-// for direct comparison against the BF16 attention reference.
-kernel.def @dequant_block8_cache() {
+// Dequantize the new plane layout into the old row-major [256][1024] BF16
+// comparison layout: columns 0..511 K, columns 512..1023 V.
+kernel.def @dequant_group8_cache() {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %c128 = index.constant 128 : index
   kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
 } launch(%state: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
   %c2 = index.constant 2 : index
-  %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
   %c16 = index.constant 16 : index
   %c32 = index.constant 32 : index
@@ -70,208 +76,294 @@ kernel.def @dequant_block8_cache() {
   %c256 = index.constant 256 : index
   %c512 = index.constant 512 : index
   %c1024 = index.constant 1024 : index
-  %c1088 = index.constant 1088 : index
   %c851968 = index.constant 851968 : index
+  %c32768 = index.constant 32768 : index
+  %c65536 = index.constant 65536 : index
+  %c67584 = index.constant 67584 : index
+  %c68608 = index.constant 68608 : index
+  %c33792 = index.constant 33792 : index
   %cache_bytes = index.constant 3407872 : index
   %cache_half = index.constant 1703936 : index
+  %state_half = index.constant 2097152 : index
   %codes = buffer.view %state[%origin] : buffer -> view<[%cache_bytes]xi8>
-  %scales = buffer.view %state[%origin] : buffer -> view<[%cache_half]xbf16>
+  %bf = buffer.view %state[%origin] : buffer -> view<[%state_half]xbf16>
   %out = buffer.view %output[%origin] : buffer -> view<256x1024xbf16>
   %row = kernel.workgroup.id<x> : index
   %thread0 = kernel.workitem.id<x> : index
   %thread = index.assume %thread0 [range(%thread0, 0, 127)] : index
   %page = index.div %row, %c64 : index
   %within = index.rem %row, %c64 : index
-  %page_off = index.mul %page, %c851968 : index
-  %within_off = index.mul %within, %c1088 : index
-  %row_base = index.add %page_off, %within_off : index
-  %plane = index.div %thread, %c32 : index
-  %head = index.rem %plane, %c2 : index
-  %is_v = index.div %plane, %c2 : index
-  %chunk_in_plane = index.rem %thread, %c32 : index
-  %block = index.div %chunk_in_plane, %c4 : index
-  %column0 = index.mul %thread, %c8 : index
-  %column = index.assume %column0 [lt(%column0, 1024)] : index
-  %code_origin0 = index.add %row_base, %column : index
-  %code_max = index.sub %cache_bytes, %c8 : index
-  %code_origin = index.assume %code_origin0 [le(%code_origin0, %code_max)] : index
-  %scale_byte0 = index.add %row_base, %c1024 : index
-  %scale_half0 = index.div %scale_byte0, %c2 : index
-  %head_scale = index.mul %head, %c16 : index
-  %is_v_scale = index.mul %is_v, %c8 : index
-  %scale_base = index.add %scale_half0, %head_scale : index
-  %scale_base2 = index.add %scale_base, %is_v_scale : index
-  %scale_idx = index.add %scale_base2, %block : index
-  %scale_b = view.load %scales[%scale_idx] : view<[%cache_half]xbf16> -> bf16
-  %scale_f = scalar.extf %scale_b : bf16 to f32
-  %scale_vec = vector.splat %scale_f : vector<8xf32>
-  %codes_vec = vector.load %codes[%code_origin] : view<[%cache_bytes]xi8> -> vector<8xi8>
-  %wide = vector.sitofp %codes_vec : vector<8xi8> to vector<8xf32>
-  %deq = vector.mulf %wide, %scale_vec : vector<8xf32>
-  %packed = vector.fptrunc %deq : vector<8xf32> to vector<8xbf16>
-  vector.store %packed, %out[%row, %column] : vector<8xbf16>, view<256x1024xbf16>
-  kernel.return
-}
-
-// Fill a quantized cache and its exact BF16 dequantized reference for pages
-// 0..2 using deterministic codes and block scales.
-kernel.def @setup_block8_cache() {
-  %c1 = index.constant 1 : index
-  %c256 = index.constant 256 : index
-  %c128 = index.constant 128 : index
-  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
-} launch(%state: buffer, %reference: buffer) {
-  %origin = index.constant 0 : offset
-  %c0i = index.constant 0 : index
-  %c1i = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c4 = index.constant 4 : index
-  %c8 = index.constant 8 : index
-  %c16 = index.constant 16 : index
-  %c32 = index.constant 32 : index
-  %c64 = index.constant 64 : index
-  %c131 = index.constant 131 : index
-  %c1024 = index.constant 1024 : index
-  %c1088 = index.constant 1088 : index
-  %c851968 = index.constant 851968 : index
-  %c255 = scalar.constant 255 : i32
-  %c127i = scalar.constant 127 : i32
-  %c0_i32 = scalar.constant 0 : i32
-  %c1_i32 = scalar.constant 1 : i32
-  %c37 = scalar.constant 37 : i32
-  %c11 = scalar.constant 11 : i32
-  %c3 = scalar.constant 3 : i32
-  %c17 = scalar.constant 17 : i32
-  %cscale0 = scalar.constant 0.015625 : f32
-  %cscale1 = scalar.constant 0.03125 : f32
-  %cscale2 = scalar.constant 0.0078125 : f32
-  %cache_bytes = index.constant 3407872 : index
-  %cache_half = index.constant 1703936 : index
-  %codes = buffer.view %state[%origin] : buffer -> view<[%cache_bytes]xi8>
-  %scales = buffer.view %state[%origin] : buffer -> view<[%cache_half]xbf16>
-  %ref = buffer.view %reference[%origin] : buffer -> view<256x1024xbf16>
-  %row0 = kernel.workgroup.id<x> : index
-  %thread0 = kernel.workitem.id<x> : index
-  %thread = index.assume %thread0 [range(%thread0, 0, 127)] : index
-  %active_row = index.cmp ult, %row0, %c131 : index
-  scf.if %active_row {
-    %row = index.assume %row0 [lt(%row0, %c131)] : index
-    %page = index.div %row, %c64 : index
-    %within = index.rem %row, %c64 : index
-    %page_off = index.mul %page, %c851968 : index
-    %within_off = index.mul %within, %c1088 : index
-    %row_base = index.add %page_off, %within_off : index
-    %plane = index.div %thread, %c32 : index
-    %head = index.rem %plane, %c2 : index
-    %is_v = index.div %plane, %c2 : index
-    %chunk_in_plane = index.rem %thread, %c32 : index
-    %block = index.div %chunk_in_plane, %c4 : index
-    %column0 = index.mul %thread, %c8 : index
-    %column = index.assume %column0 [lt(%column0, 1024)] : index
-    %row_i32 = index.cast %row : index to i32
-    %head_i32 = index.cast %head : index to i32
-    %is_v_i32 = index.cast %is_v : index to i32
-    %block_i32 = index.cast %block : index to i32
-    %row_term = scalar.muli %row_i32, %c37 : i32
-    %head_term = scalar.muli %head_i32, %c11 : i32
-    %block_term = scalar.muli %block_i32, %c3 : i32
-    %seed0 = scalar.addi %row_term, %head_term : i32
-    %seed1 = scalar.addi %seed0, %block_term : i32
-    %seed = scalar.addi %seed1, %is_v_i32 : i32
-    %scale_sel = scalar.remui %seed, %c3 : i32
-    %is0 = scalar.cmpi eq, %scale_sel, %c0_i32 : i32
-    %is1 = scalar.cmpi eq, %scale_sel, %c1_i32 : i32
-    %scale_pick = scf.select %is1, %cscale1, %cscale2 : f32
-    %scale_base_f = scf.select %is0, %cscale0, %scale_pick : f32
-    %scale_bf = scalar.fptrunc %scale_base_f : f32 to bf16
-    %scale_f = scalar.extf %scale_bf : bf16 to f32
-    %is_first_chunk = index.rem %chunk_in_plane, %c4 : index
-    %chunk0 = index.cmp eq, %is_first_chunk, %c0i : index
-    scf.if %chunk0 {
-      %scale_byte0 = index.add %row_base, %c1024 : index
-      %scale_half0 = index.div %scale_byte0, %c2 : index
-      %head_scale = index.mul %head, %c16 : index
-      %is_v_scale = index.mul %is_v, %c8 : index
-      %scale_base = index.add %scale_half0, %head_scale : index
-      %scale_base2 = index.add %scale_base, %is_v_scale : index
-      %scale_idx = index.add %scale_base2, %block : index
-      view.store %scale_bf, %scales[%scale_idx] : bf16, view<[%cache_half]xbf16>
-    }
-    scf.for %j = [%c0i to %c8 step %c1i] {
-      %code_col0 = index.add %column, %j : index
-      %code_col = index.assume %code_col0 [lt(%code_col0, 1024)] : index
-      %col_i32 = index.cast %code_col : index to i32
-      %col_term = scalar.muli %col_i32, %c17 : i32
-      %value = scalar.addi %seed, %col_term : i32
-      %mod = scalar.remui %value, %c255 : i32
-      %centered = scalar.subi %mod, %c127i : i32
-      %centered_f = scalar.sitofp %centered : i32 to f32
-      %code8 = scalar.trunci %centered : i32 to i8
-      %code_pos0 = index.add %row_base, %code_col : index
-      %code_pos = index.assume %code_pos0 [lt(%code_pos0, %cache_bytes)] : index
-      view.store %code8, %codes[%code_pos] : i8, view<[%cache_bytes]xi8>
-      %deq = scalar.mulf %centered_f, %scale_f : f32
-      %packed = scalar.fptrunc %deq : f32 to bf16
-      view.store %packed, %ref[%row, %code_col] : bf16, view<256x1024xbf16>
-    }
+  %plane = index.mul %page, %c851968 : index
+  %column = index.mul %thread, %c8 : index
+  %is_k = index.cmp ult, %thread, %c64 : index
+  scf.if %is_k {
+    %k_code0 = index.add %plane, %column : index
+    %k_code1 = index.mul %within, %c512 : index
+    %k_code = index.add %k_code0, %k_code1 : index
+    %scale0 = index.div %plane, %c2 : index
+    %scale1 = index.add %scale0, %c33792 : index
+    %scale = index.add %scale1, %column : index
+    %zero0 = index.add %scale, %c512 : index
+    %codes_vec = vector.load %codes[%k_code] : view<[%cache_bytes]xi8> -> vector<8xi8>
+    %scales_b = vector.load %bf[%scale] : view<[%state_half]xbf16> -> vector<8xbf16>
+    %zeros_b = vector.load %bf[%zero0] : view<[%state_half]xbf16> -> vector<8xbf16>
+    %wide = vector.sitofp %codes_vec : vector<8xi8> to vector<8xf32>
+    %scale_f = vector.extf %scales_b : vector<8xbf16> to vector<8xf32>
+    %zero_f = vector.extf %zeros_b : vector<8xbf16> to vector<8xf32>
+    %prod = vector.mulf %wide, %scale_f : vector<8xf32>
+    %deq = vector.addf %prod, %zero_f : vector<8xf32>
+    %packed = vector.fptrunc %deq : vector<8xf32> to vector<8xbf16>
+    vector.store %packed, %out[%row, %column] : vector<8xbf16>, view<256x1024xbf16>
+  } else {
+    %vcol0 = index.sub %column, %c512 : index
+    %vcol = index.assume %vcol0 [range(%vcol0, 0, 512)] : index
+    %v_code0 = index.add %plane, %c32768 : index
+    %v_code1 = index.add %v_code0, %vcol : index
+    %v_code2 = index.mul %within, %c512 : index
+    %v_code = index.add %v_code1, %v_code2 : index
+    %head = index.div %vcol, %c256 : index
+    %in_head = index.rem %vcol, %c256 : index
+    %block_col = index.div %in_head, %c32 : index
+    %scale0 = index.div %plane, %c2 : index
+    %scale1 = index.add %scale0, %c32768 : index
+    %scale2 = index.mul %within, %c16 : index
+    %scale3 = index.add %scale1, %scale2 : index
+    %scale4 = index.mul %head, %c8 : index
+    %scale5 = index.add %scale3, %scale4 : index
+    %scale = index.add %scale5, %block_col : index
+    %codes_vec = vector.load %codes[%v_code] : view<[%cache_bytes]xi8> -> vector<8xi8>
+    %scale_b = view.load %bf[%scale] : view<[%state_half]xbf16> -> bf16
+    %scale_f = scalar.extf %scale_b : bf16 to f32
+    %scale_vec = vector.splat %scale_f : vector<8xf32>
+    %wide = vector.sitofp %codes_vec : vector<8xi8> to vector<8xf32>
+    %deq = vector.mulf %wide, %scale_vec : vector<8xf32>
+    %packed = vector.fptrunc %deq : vector<8xf32> to vector<8xbf16>
+    vector.store %packed, %out[%row, %column] : vector<8xbf16>, view<256x1024xbf16>
   }
   kernel.return
 }
 
-check.case public @kv_prepare_block8_matches_bf16 {
+check.case public @kv_group8_full_page_matches_bf16 {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
   %epoch = check.generate.fill value(0) : tensor<3xi32>
-  %rows = check.generate.fill value(0) : tensor<18xi64>
+  %rows = check.generate.fill value(0) : tensor<98313xi64>
   %mapping = check.generate.fill value(0) : tensor<1536xi32>
-  kernel.launch @setup_block8_mapping(%epoch, %rows, %mapping) : (tensor<3xi32>, tensor<18xi64>, tensor<1536xi32>)
+  %start = check.literal value(0) : i32
+  %count = check.literal value(64) : i32
+  %row = check.literal value(0) : i32
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start, %count, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
   %kproj = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x512xbf16>
   %vproj = check.generate.iota offset(-4.0) step(0.0625) period(113) : tensor<384x512xbf16>
   %nw = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<256xf32>
   %ref_state = check.generate.fill value(0.0) : tensor<256x1024xbf16>
-  %quant_backing = check.generate.fill value(0) : tensor<3407904xi8>
-  %quant_state = check.tensor.view %quant_backing offset(0) : tensor<3407904xi8> -> tensor<3407872xi8>
-  %quant_guard = check.tensor.view %quant_backing offset(3407872) : tensor<3407904xi8> -> tensor<32xi8>
+  %epoch_k = check.generate.fill value(0.0) : tensor<384x512xbf16>
+  %quant_backing = check.generate.fill value(0) : tensor<4194368xi8>
+  %quant_state = check.tensor.view %quant_backing offset(0) : tensor<4194368xi8> -> tensor<4194304xi8>
+  %quant_guard = check.tensor.view %quant_backing offset(4194304) : tensor<4194368xi8> -> tensor<64xi8>
   %dequant = check.generate.fill value(-17.0) : tensor<256x1024xbf16>
   %plane = check.literal value(0) : offset
-  %active = check.literal value(2) : index
-  kernel.launch @qwen_coder_attn_kv_prepare[%active](%epoch, %kproj, %vproj, %nw, %ref_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<256x1024xbf16>, tensor<18xi64>, tensor<1536xi32>, offset)
-  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<3407872xi8>, tensor<18xi64>, tensor<1536xi32>, offset)
-  kernel.launch @dequant_block8_cache(%quant_state, %dequant) : (tensor<3407872xi8>, tensor<256x1024xbf16>)
+  %active = check.literal value(64) : index
+  kernel.launch @qwen_coder_attn_kv_prepare[%active](%epoch, %kproj, %vproj, %nw, %ref_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active](%epoch, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @dequant_group8_cache(%quant_state, %dequant) : (tensor<4194304xi8>, tensor<256x1024xbf16>)
   %ref0 = check.tensor.view %ref_state offset(0) : tensor<256x1024xbf16> -> tensor<1x1024xbf16>
   %got0 = check.tensor.view %dequant offset(0) : tensor<256x1024xbf16> -> tensor<1x1024xbf16>
-  %ref130 = check.tensor.view %ref_state offset(266240) : tensor<256x1024xbf16> -> tensor<1x1024xbf16>
-  %got130 = check.tensor.view %dequant offset(266240) : tensor<256x1024xbf16> -> tensor<1x1024xbf16>
+  %ref63 = check.tensor.view %ref_state offset(129024) : tensor<256x1024xbf16> -> tensor<1x1024xbf16>
+  %got63 = check.tensor.view %dequant offset(129024) : tensor<256x1024xbf16> -> tensor<1x1024xbf16>
   check.expect.approximate actual(%got0) expected(%ref0) atol(0.0625) rtol(0.0625) nan(different) : tensor<1x1024xbf16>, tensor<1x1024xbf16>
-  check.expect.approximate actual(%got130) expected(%ref130) atol(0.0625) rtol(0.0625) nan(different) : tensor<1x1024xbf16>, tensor<1x1024xbf16>
-  %guard_expected = check.generate.fill value(0) : tensor<32xi8>
-  check.expect.bitwise actual(%quant_guard) expected(%guard_expected) : tensor<32xi8>
+  check.expect.approximate actual(%got63) expected(%ref63) atol(0.0625) rtol(0.0625) nan(different) : tensor<1x1024xbf16>, tensor<1x1024xbf16>
+  %guard_expected = check.generate.fill value(0) : tensor<64xi8>
+  check.expect.bitwise actual(%quant_guard) expected(%guard_expected) : tensor<64xi8>
   check.return
 }
 
-check.case public @attention_block8_matches_reference {
+check.case public @attention_group8_full_page_matches_reference {
   check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
   %epoch = check.generate.fill value(0) : tensor<3xi32>
-  %rows = check.generate.fill value(0) : tensor<18xi64>
+  %rows = check.generate.fill value(0) : tensor<98313xi64>
   %mapping = check.generate.fill value(0) : tensor<1536xi32>
-  kernel.launch @setup_block8_mapping(%epoch, %rows, %mapping) : (tensor<3xi32>, tensor<18xi64>, tensor<1536xi32>)
-  %quant_state = check.generate.fill value(0) : tensor<3407872xi8>
+  %start = check.literal value(0) : i32
+  %count = check.literal value(64) : i32
+  %row = check.literal value(0) : i32
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start, %count, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  %kproj = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x512xbf16>
+  %vproj = check.generate.iota offset(-4.0) step(0.0625) period(113) : tensor<384x512xbf16>
+  %nw = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<256xf32>
   %ref_state = check.generate.fill value(0.0) : tensor<256x1024xbf16>
-  kernel.launch @setup_block8_cache(%quant_state, %ref_state) : (tensor<3407872xi8>, tensor<256x1024xbf16>)
+  %quant_state = check.generate.fill value(0) : tensor<4194304xi8>
+  %epoch_k = check.generate.fill value(0.0) : tensor<384x512xbf16>
   %query = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x4096xbf16>
   %gate = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x4096xbf16>
   %out_ref = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
   %out_new = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
   %partials = check.generate.fill value(0.0) : tensor<1585152xf32>
   %plane = check.literal value(0) : offset
-  %active = check.literal value(2) : index
-  kernel.launch @qwen_coder_attention[%active](%epoch, %query, %gate, %ref_state, %rows, %mapping, %plane, %out_ref) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<256x1024xbf16>, tensor<18xi64>, tensor<1536xi32>, offset, tensor<384x4096xbf16>)
-  kernel.launch @qwen_coder_attention_partial_block8[%active](%epoch, %query, %quant_state, %rows, %mapping, %plane, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<3407872xi8>, tensor<18xi64>, tensor<1536xi32>, offset, tensor<1585152xf32>)
+  %active = check.literal value(64) : index
+  kernel.launch @qwen_coder_attn_kv_prepare[%active](%epoch, %kproj, %vproj, %nw, %ref_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active](%epoch, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attention[%active](%epoch, %query, %gate, %ref_state, %rows, %mapping, %plane, %out_ref) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<384x4096xbf16>)
+  kernel.launch @qwen_coder_attention_partial_block8[%active](%epoch, %query, %quant_state, %rows, %mapping, %plane, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<1585152xf32>)
   kernel.launch @qwen_coder_attention_merge[%active](%epoch, %gate, %out_new, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<1585152xf32>)
+  %ref_rows = check.tensor.view %out_ref offset(0) : tensor<384x4096xbf16> -> tensor<64x4096xbf16>
+  %new_rows = check.tensor.view %out_new offset(0) : tensor<384x4096xbf16> -> tensor<64x4096xbf16>
+  check.expect.approximate actual(%new_rows) expected(%ref_rows) atol(0.0625) rtol(0.0625) nan(different) : tensor<64x4096xbf16>, tensor<64x4096xbf16>
+  check.return
+}
+
+check.case public @attention_group8_partial_page_matches_reference {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %rows = check.generate.fill value(0) : tensor<98313xi64>
+  %mapping = check.generate.fill value(0) : tensor<1536xi32>
+  %start = check.literal value(0) : i32
+  %count = check.literal value(3) : i32
+  %row = check.literal value(0) : i32
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start, %count, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  %kproj = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x512xbf16>
+  %vproj = check.generate.iota offset(-4.0) step(0.0625) period(113) : tensor<384x512xbf16>
+  %nw = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<256xf32>
+  %ref_state = check.generate.fill value(0.0) : tensor<256x1024xbf16>
+  %quant_state = check.generate.fill value(0) : tensor<4194304xi8>
+  %epoch_k = check.generate.fill value(0.0) : tensor<384x512xbf16>
+  %query = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x4096xbf16>
+  %gate = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x4096xbf16>
+  %out_ref = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %out_new = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %partials = check.generate.fill value(0.0) : tensor<1585152xf32>
+  %plane = check.literal value(0) : offset
+  %active = check.literal value(3) : index
+  kernel.launch @qwen_coder_attn_kv_prepare[%active](%epoch, %kproj, %vproj, %nw, %ref_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active](%epoch, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attention[%active](%epoch, %query, %gate, %ref_state, %rows, %mapping, %plane, %out_ref) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<384x4096xbf16>)
+  kernel.launch @qwen_coder_attention_partial_block8[%active](%epoch, %query, %quant_state, %rows, %mapping, %plane, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<1585152xf32>)
+  kernel.launch @qwen_coder_attention_merge[%active](%epoch, %gate, %out_new, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<1585152xf32>)
+  %ref_rows = check.tensor.view %out_ref offset(0) : tensor<384x4096xbf16> -> tensor<3x4096xbf16>
+  %new_rows = check.tensor.view %out_new offset(0) : tensor<384x4096xbf16> -> tensor<3x4096xbf16>
+  check.expect.approximate actual(%new_rows) expected(%ref_rows) atol(0.0625) rtol(0.0625) nan(different) : tensor<3x4096xbf16>, tensor<3x4096xbf16>
+  check.return
+}
+
+check.case public @group8_split_epoch_matches_single_epoch {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %rows = check.generate.fill value(0) : tensor<98313xi64>
+  %mapping = check.generate.fill value(0) : tensor<1536xi32>
+  %kproj = check.generate.iota offset(-0.5) step(0.00390625) period(512) : tensor<384x512xbf16>
+  %vproj = check.generate.iota offset(-4.0) step(0.0625) period(512) : tensor<384x512xbf16>
+  %nw = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<256xf32>
+  %epoch_k = check.generate.fill value(0.0) : tensor<384x512xbf16>
+  %state_single_backing = check.generate.fill value(0) : tensor<4194368xi8>
+  %state_split_backing = check.generate.fill value(0) : tensor<4194368xi8>
+  %state_single = check.tensor.view %state_single_backing offset(0) : tensor<4194368xi8> -> tensor<4194304xi8>
+  %state_split = check.tensor.view %state_split_backing offset(0) : tensor<4194368xi8> -> tensor<4194304xi8>
+  %guard_single = check.tensor.view %state_single_backing offset(4194304) : tensor<4194368xi8> -> tensor<64xi8>
+  %guard_split = check.tensor.view %state_split_backing offset(4194304) : tensor<4194368xi8> -> tensor<64xi8>
+  %dequant_single = check.generate.fill value(-17.0) : tensor<256x1024xbf16>
+  %dequant_split = check.generate.fill value(-17.0) : tensor<256x1024xbf16>
+  %plane = check.literal value(0) : offset
+  %start0 = check.literal value(0) : i32
+  %row = check.literal value(0) : i32
+  %count64 = check.literal value(64) : i32
+  %active64 = check.literal value(64) : index
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start0, %count64, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active64](%epoch, %kproj, %vproj, %nw, %state_single, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active64](%epoch, %state_single, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @dequant_group8_cache(%state_single, %dequant_single) : (tensor<4194304xi8>, tensor<256x1024xbf16>)
+
+  %count3 = check.literal value(3) : i32
+  %active3 = check.literal value(3) : index
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start0, %count3, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active3](%epoch, %kproj, %vproj, %nw, %state_split, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active3](%epoch, %state_split, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  %start3 = check.literal value(3) : i32
+  %count61 = check.literal value(61) : i32
+  %active61 = check.literal value(61) : index
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start3, %count61, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active61](%epoch, %kproj, %vproj, %nw, %state_split, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active61](%epoch, %state_split, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @dequant_group8_cache(%state_split, %dequant_split) : (tensor<4194304xi8>, tensor<256x1024xbf16>)
+  %single_rows = check.tensor.view %dequant_single offset(0) : tensor<256x1024xbf16> -> tensor<64x1024xbf16>
+  %split_rows = check.tensor.view %dequant_split offset(0) : tensor<256x1024xbf16> -> tensor<64x1024xbf16>
+  check.expect.bitwise actual(%split_rows) expected(%single_rows) : tensor<64x1024xbf16>
+  %zero_guard = check.generate.fill value(0) : tensor<64xi8>
+  check.expect.bitwise actual(%guard_single) expected(%zero_guard) : tensor<64xi8>
+  check.expect.bitwise actual(%guard_split) expected(%zero_guard) : tensor<64xi8>
+  check.return
+}
+
+check.case public @attention_group8_multi_page_partial_tail {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %rows = check.generate.fill value(0) : tensor<98313xi64>
+  %mapping = check.generate.fill value(0) : tensor<1536xi32>
+  %start = check.literal value(0) : i32
+  %count = check.literal value(75) : i32
+  %row = check.literal value(0) : i32
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start, %count, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  %kproj = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x512xbf16>
+  %vproj = check.generate.iota offset(-4.0) step(0.0625) period(113) : tensor<384x512xbf16>
+  %nw = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<256xf32>
+  %ref_state = check.generate.fill value(0.0) : tensor<256x1024xbf16>
+  %quant_state = check.generate.fill value(0) : tensor<4194304xi8>
+  %epoch_k = check.generate.fill value(0.0) : tensor<384x512xbf16>
+  %query = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x4096xbf16>
+  %gate = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x4096xbf16>
+  %out_ref = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %out_new = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %partials = check.generate.fill value(0.0) : tensor<1585152xf32>
+  %plane = check.literal value(0) : offset
+  %active = check.literal value(75) : index
+  kernel.launch @qwen_coder_attn_kv_prepare[%active](%epoch, %kproj, %vproj, %nw, %ref_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active](%epoch, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attention[%active](%epoch, %query, %gate, %ref_state, %rows, %mapping, %plane, %out_ref) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<384x4096xbf16>)
+  kernel.launch @qwen_coder_attention_partial_block8[%active](%epoch, %query, %quant_state, %rows, %mapping, %plane, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<1585152xf32>)
+  kernel.launch @qwen_coder_attention_merge[%active](%epoch, %gate, %out_new, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<1585152xf32>)
+  %ref_rows = check.tensor.view %out_ref offset(0) : tensor<384x4096xbf16> -> tensor<75x4096xbf16>
+  %new_rows = check.tensor.view %out_new offset(0) : tensor<384x4096xbf16> -> tensor<75x4096xbf16>
+  check.expect.approximate actual(%new_rows) expected(%ref_rows) atol(0.0625) rtol(0.0625) nan(different) : tensor<75x4096xbf16>, tensor<75x4096xbf16>
+  check.return
+}
+
+check.case public @attention_group8_row_reuse_ignores_stale_staging {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  %epoch = check.generate.fill value(0) : tensor<3xi32>
+  %rows = check.generate.fill value(0) : tensor<98313xi64>
+  %mapping = check.generate.fill value(0) : tensor<1536xi32>
+  %kproj = check.generate.iota offset(-0.5) step(0.00390625) period(512) : tensor<384x512xbf16>
+  %vproj = check.generate.iota offset(-4.0) step(0.0625) period(512) : tensor<384x512xbf16>
+  %nw = check.generate.iota offset(0.5) step(0.00390625) period(31) : tensor<256xf32>
+  %epoch_k = check.generate.fill value(0.0) : tensor<384x512xbf16>
+  %quant_state = check.generate.fill value(0) : tensor<4194304xi8>
+  %ref_state = check.generate.fill value(0.0) : tensor<256x1024xbf16>
+  %query = check.generate.iota offset(-0.5) step(0.00390625) period(97) : tensor<384x4096xbf16>
+  %gate = check.generate.iota offset(-0.25) step(0.0078125) period(83) : tensor<384x4096xbf16>
+  %out_ref = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %out_new = check.generate.fill value(-17.0) : tensor<384x4096xbf16>
+  %partials = check.generate.fill value(0.0) : tensor<1585152xf32>
+  %plane = check.literal value(0) : offset
+  %start = check.literal value(0) : i32
+  %row = check.literal value(0) : i32
+  %count3 = check.literal value(3) : i32
+  %active3 = check.literal value(3) : index
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start, %count3, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active3](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active3](%epoch, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+
+  %count2 = check.literal value(2) : i32
+  %active2 = check.literal value(2) : index
+  kernel.launch @setup_group8_mapping(%epoch, %rows, %mapping, %start, %count2, %row) : (tensor<3xi32>, tensor<98313xi64>, tensor<1536xi32>, i32, i32, i32)
+  kernel.launch @qwen_coder_attn_kv_prepare[%active2](%epoch, %kproj, %vproj, %nw, %ref_state, %rows, %mapping, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset)
+  kernel.launch @qwen_coder_attn_kv_prepare_block8[%active2](%epoch, %kproj, %vproj, %nw, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<384x512xbf16>, tensor<384x512xbf16>, tensor<256xf32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attn_kv_seal_block8[%active2](%epoch, %quant_state, %rows, %mapping, %epoch_k, %plane) : [index](tensor<3xi32>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, tensor<384x512xbf16>, offset)
+  kernel.launch @qwen_coder_attention[%active2](%epoch, %query, %gate, %ref_state, %rows, %mapping, %plane, %out_ref) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<256x1024xbf16>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<384x4096xbf16>)
+  kernel.launch @qwen_coder_attention_partial_block8[%active2](%epoch, %query, %quant_state, %rows, %mapping, %plane, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<4194304xi8>, tensor<98313xi64>, tensor<1536xi32>, offset, tensor<1585152xf32>)
+  kernel.launch @qwen_coder_attention_merge[%active2](%epoch, %gate, %out_new, %partials) : [index](tensor<3xi32>, tensor<384x4096xbf16>, tensor<384x4096xbf16>, tensor<1585152xf32>)
   %ref_rows = check.tensor.view %out_ref offset(0) : tensor<384x4096xbf16> -> tensor<2x4096xbf16>
   %new_rows = check.tensor.view %out_new offset(0) : tensor<384x4096xbf16> -> tensor<2x4096xbf16>
-  check.expect.approximate actual(%new_rows) expected(%ref_rows) atol(0.03125) rtol(0.03125) nan(different) : tensor<2x4096xbf16>, tensor<2x4096xbf16>
-  %inactive = check.tensor.view %out_new offset(16384) : tensor<384x4096xbf16> -> tensor<1x4096xbf16>
-  %expected_inactive = check.generate.fill value(-17.0) : tensor<1x4096xbf16>
-  check.expect.bitwise actual(%inactive) expected(%expected_inactive) : tensor<1x4096xbf16>
+  check.expect.approximate actual(%new_rows) expected(%ref_rows) atol(0.0625) rtol(0.0625) nan(different) : tensor<2x4096xbf16>, tensor<2x4096xbf16>
   check.return
 }

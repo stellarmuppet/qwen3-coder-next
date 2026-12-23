@@ -40,7 +40,8 @@ kernel.decl @qwen_coder_swiglu_quantize_512(%active_tokens: index) launch(%epoch
 kernel.decl @qwen_coder_gdn_gate_quantize(%live_rows: index) launch(%epoch: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %codes_arg: buffer, %scales_arg: buffer)
 kernel.decl @qwen_coder_gdn_layout(%active_tokens: index) launch(%epoch: buffer, %qkvz: buffer, %ba: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
 kernel.decl @qwen_coder_attn_q_prepare(%active_tokens: index) launch(%epoch: buffer, %projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %mapping: buffer)
-kernel.decl @qwen_coder_attn_kv_prepare_block8(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset)
+kernel.decl @qwen_coder_attn_kv_prepare_block8(%active_tokens: index) launch(%epoch: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %epoch_k: buffer, %plane_origin: offset)
+kernel.decl @qwen_coder_attn_kv_seal_block8(%active_tokens: index) launch(%epoch: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %epoch_k: buffer, %plane_origin: offset)
 kernel.decl @qwen_coder_attention(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %gate: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %output: buffer)
 kernel.decl @qwen_coder_attention_partial_block8(%active_tokens: index) launch(%epoch: buffer, %query: buffer, %state: buffer, %rows: buffer, %mapping: buffer, %plane_origin: offset, %partials: buffer)
 kernel.decl @qwen_coder_attention_merge(%active_tokens: index) launch(%epoch: buffer, %gate: buffer, %output: buffer, %partials: buffer)
@@ -166,6 +167,8 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
   %bytes_kvproj = index.scale %capacity, %c1024o : index, offset -> offset
   %kproj = buffer.alloca<global> align(256) %bytes_kvproj : buffer
   %vproj = buffer.alloca<global> align(256) %bytes_kvproj : buffer
+  %bytes_epoch_k = index.scale %capacity, %c1024o : index, offset -> offset
+  %epoch_k = buffer.alloca<global> align(256) %bytes_epoch_k : buffer
   %query = buffer.alloca<global> align(256) %bytes_z : buffer
   %gate = buffer.alloca<global> align(256) %bytes_z : buffer
   %attn_out = buffer.alloca<global> align(256) %bytes_z : buffer
@@ -275,7 +278,8 @@ command.def public @qwen_coder_target_placed() launch(%parameters: buffer, %cold
       kernel.launch @qwen_coder_attn_q_prepare[%active_tokens](%epoch, %qproj, %q_norm_weight, %query, %gate, %mapping) : [index](buffer, buffer, view<256xf32>, buffer, buffer, buffer)
       %plane_origin_i = index.mul %group, %plane_bytes_i : index
       %plane_origin = index.cast %plane_origin_i : index to offset
-      kernel.launch @qwen_coder_attn_kv_prepare_block8[%active_tokens](%epoch, %kproj, %vproj, %k_norm_weight, %state, %rows, %mapping, %plane_origin) : [index](buffer, buffer, buffer, view<256xf32>, buffer, buffer, buffer, offset)
+      kernel.launch @qwen_coder_attn_kv_prepare_block8[%active_tokens](%epoch, %kproj, %vproj, %k_norm_weight, %state, %rows, %mapping, %epoch_k, %plane_origin) : [index](buffer, buffer, buffer, view<256xf32>, buffer, buffer, buffer, buffer, offset)
+      kernel.launch @qwen_coder_attn_kv_seal_block8[%active_tokens](%epoch, %state, %rows, %mapping, %epoch_k, %plane_origin) : [index](buffer, buffer, buffer, buffer, buffer, offset)
       kernel.launch @qwen_coder_attention_partial_block8[%active_tokens](%epoch, %query, %state, %rows, %mapping, %plane_origin, %attn_partials) : [index](buffer, buffer, buffer, buffer, buffer, offset, buffer)
       kernel.launch @qwen_coder_attention_merge[%active_tokens](%epoch, %gate, %attn_out, %attn_partials) : [index](buffer, buffer, buffer, buffer)
       kernel.launch @qwen_coder_quantize_4096[%active_tokens](%epoch, %attn_out, %codes4096, %scales4096) : [index](buffer, buffer, buffer, buffer)
