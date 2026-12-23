@@ -187,18 +187,19 @@ Workload is the streaming multi-turn coding prompt pair (x86 assembly quicksort
 across higher stream counts), greedy decoding, `max_tokens = 1024` per turn.
 All turns hit the 1024-token cap. The headline unit here is prefill throughput
 (`prompt_tokens / TTFT`) vs TTFT; turn 2 is the long ~1068-token prefill after
-the first 1024-token answer.
+the first 1024-token answer. Numbers below are the post-promotion live sweep
+(`2026-12-22`, C++ authoring + page-affine K KV cache).
 
 | Streams | Turn-2 TTFT mean / max | Prefill throughput (aggregate) | Per-stream prefill | Aggregate output |
 |---:|---:|---:|---:|---:|
-| 1 | 6.379 s / 6.379 s | 167.6 tok/s | 167.6 tok/s | 39.75 tok/s |
-| 2 | 12.244 s / 12.920 s | 165.3 tok/s | 87.5 tok/s | 51.19 tok/s |
-| 4 | 23.280 s / 25.289 s | 168.9 tok/s | 46.2 tok/s | 65.34 tok/s |
-| 8 | 44.265 s / 49.786 s | 171.6 tok/s | 24.3 tok/s | 79.63 tok/s |
+| 1 | 5.528 s / 5.528 s | 193.4 tok/s | 193.4 tok/s | 43.74 tok/s |
+| 2 | 10.598 s / 11.210 s | 190.5 tok/s | 101.1 tok/s | 56.04 tok/s |
+| 4 | 20.035 s / 21.765 s | 196.3 tok/s | 53.7 tok/s | 73.56 tok/s |
+| 8 | 38.118 s / 42.846 s | 199.4 tok/s | 28.3 tok/s | 89.62 tok/s |
 
 Turn 1 is the tiny 26-token prompt; its mean TTFT was
-`0.153 / 0.485 / 0.724 / 1.221 s` for `1 / 2 / 4 / 8` streams, with aggregate
-prefill `170.2 / 107.3 / 143.5 / 170.2 tok/s`. The script that produced this is
+`0.248 / 0.398 / 0.630 / 1.049 s` for `1 / 2 / 4 / 8` streams, with aggregate
+prefill `104.8 / 130.6 / 165.0 / 198.1 tok/s`. The script that produced this is
 `tools/bench-qwen-chat.py` in the companion workspace; it also supports
 `--mode sweep --stream-counts 1,2,4,8`.
 
