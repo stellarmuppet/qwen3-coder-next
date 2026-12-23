@@ -5,6 +5,34 @@
 
 #include "model.h"
 
+
+// A cohort can touch at most one slot per key, even with repeated routes.
+// Every demanded key beyond the retained quota needs one temporary slot.
+[[loom::inline]] Index expert_cache_overflow(Index keys, Index retained,
+                                             Index max_routes) {
+  Index active = loom::index::min(keys, max_routes);
+  Index capacity = loom::index::max(retained, active);
+  return capacity - retained;
+}
+
+// Return the directory stride, all directory bytes, and the number of
+// physical slots. Each bank needs slots times its own packed stride.
+[[loom::inline]] ExpertCacheExtentResult
+expert_cache_extent(Index keys, Index layers, Index retained, Index max_routes) {
+  Index zero = Index{0};
+  Index extra = expert_cache_overflow(keys, retained, max_routes);
+  bool enabled = layers != zero;
+  Index overflow = enabled ? extra : zero;
+  Index slots = loom::index::madd(layers, retained, overflow);
+  Index granule = Index{32};
+  Offset alignment = Offset{256};
+  Index rounded = keys + granule;
+  Index blocks = rounded / granule;
+  Offset stride = loom::index::scale(blocks, alignment);
+  Offset directories = loom::index::scale(layers, stride);
+  return {stride, directories, slots};
+}
+
 // One E4M3FN matrix record is 1 MiB of codes followed by 64 BF16 block
 // scales (128 bytes), 16-byte aligned: 1,048,704 bytes.
 [[loom::inline]] Offset qwen_expert_extent() {
@@ -18,8 +46,8 @@
   auto zero = Index{0};
   auto active = retained != zero;
   auto layers = active ? host : zero;
-  auto experts = loom::template_apply<qwen_experts>();
-  auto extent = expert_cache_extent(experts.experts, layers, retained, zero);
+  auto extent = expert_cache_extent(Index{QwenExpertsCount}, layers, retained,
+                                    zero);
   auto bank = loom::index::scale(extent.slots, qwen_expert_extent());
   auto payload = loom::index::scale(Index{3}, bank);
   return {layers, extent.stride, extent.directories, bank,
@@ -27,9 +55,8 @@
 }
 
 [[loom::inline]] Offset qwen_overflow_bytes(Index tokens, Index retained) {
-  auto experts = loom::template_apply<qwen_experts>();
-  auto routes = tokens * experts.routes;
-  auto extra = expert_cache_overflow(experts.experts, retained, routes);
+  auto routes = tokens * Index{QwenRoutesPerToken};
+  auto extra = expert_cache_overflow(Index{QwenExpertsCount}, retained, routes);
   return loom::index::scale(extra, qwen_expert_extent());
 }
 

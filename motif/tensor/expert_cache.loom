@@ -24,34 +24,6 @@ func.decl @expert_routes_count(%capacity: index, %tokens: index, %routes_per_tok
 
 func.decl @expert_routes_publish(%capacity: index, %tokens: index, %routes_per_token: index, %expert_count: index, %record_rows: index, %ids: buffer, %ranks: buffer, %tasks: buffer, %population_word: i32, %expert_word: i32)
 
-// A cohort can touch at most one slot per key, even with repeated routes.
-// Every demanded key beyond the retained quota needs one temporary slot.
-func.def public pure inline @expert_cache_overflow(%keys: index, %retained: index, %max_routes: index) -> (index) {
-  %active = index.min %keys, %max_routes : index
-  %capacity = index.max %retained, %active : index
-  %extra = index.sub %capacity, %retained : index
-  func.return %extra : index
-}
-
-// Return the directory stride, all directory bytes, and the number of
-// physical slots. Pass zero routes for separately allocated overflow.
-// Each bank needs slots times its own packed stride.
-func.def public pure inline @expert_cache_extent(%keys: index, %layers: index, %retained: index, %max_routes: index) -> (offset, offset, index) {
-  %c0 = index.constant 0 : index
-  %extra = func.call pure @expert_cache_overflow(%keys, %retained, %max_routes) : (index, index, index) -> (index)
-  %enabled = index.cmp ne, %layers, %c0 : index
-  %overflow = scf.select %enabled, %extra, %c0 : index
-  %slots = index.madd %layers, %retained, %overflow : index
-  // Two header words, a permutation word and a fill word per expert.
-  %granule = index.constant 32 : index
-  %alignment = index.constant 256 : offset
-  %rounded = index.add %keys, %granule : index
-  %blocks = index.div %rounded, %granule : index
-  %stride = index.scale %blocks, %alignment : index, offset -> offset
-  %directories = index.scale %layers, %stride : index, offset -> offset
-  func.return %stride, %directories, %slots : offset, offset, index
-}
-
 // Replace the demand histogram in place with the physical slot of each
 // demanded key. A permutation word packs a 10-bit logical expert, a 10-bit
 // layer-local slot, and a present bit. Fill records pack the expert and a

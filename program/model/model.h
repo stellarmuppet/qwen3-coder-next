@@ -68,6 +68,10 @@ extern const Index qwen_coder_rows;
 
 // --- Shared geometry records ---------------------------------------------
 
+inline constexpr long long QwenExpertsCount = 512;
+inline constexpr long long QwenRoutesPerToken = 10;
+inline constexpr long long QwenExpertChannels = 512;
+
 struct QwenDimensions {
   Index hidden;
   Index query_heads;

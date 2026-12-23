@@ -52,7 +52,8 @@ Index qwen_key_head_provider(Index value_head) {
 LOOM_TEMPLATE_DEF(qwen_experts)
 QwenExperts qwen_expert_shape_provider() {
   // 512 routed experts, top-10, intermediate width 512.
-  return {Index{512}, Index{10}, Index{512}};
+  return {Index{QwenExpertsCount}, Index{QwenRoutesPerToken},
+          Index{QwenExpertChannels}};
 }
 
 LOOM_TEMPLATE_DEF(qwen_uses_dflash)
