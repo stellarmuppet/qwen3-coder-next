@@ -67,10 +67,10 @@ helper across the 2048/4096/512/route variants.
   declarations. Transliteration is manual/source-level.
 - The C++ frontend has vector arithmetic, conversions, reductions, compares,
   selects, loads/stores, collectives, barriers, views, workgroup storage, and
-  templates. The local `hrx-system` branch
-  `experiment/cxx-qwen-sparse-facades` (`ad1e21cf40`) adds portable C++
-  projections for `vector.expf`/`vector.siluf` (including `afn`) and
-  `vector.fmaf`, removing the `vector_math.loom` helper island.
+  templates. Local `hrx-system` `main` at `ad1e21cf40` (atop upstream
+  `ca2bea57ff`) adopts portable C++ projections for
+  `vector.expf`/`vector.siluf` (including `afn`) and `vector.fmaf`, removing
+  the `vector_math.loom` helper island.
 - C++ `for` loops with runtime step become `scf.while`. Current full-model
   samples still match the published single-stream benchmark within run noise,
   but hot kernels should be checked individually if this is revisited.
@@ -82,14 +82,14 @@ helper across the 2048/4096/512/route variants.
   live in `expert_storage.cxx`, separate from `config.cxx`.
 - Pure/readonly effect contracts are explicit in C++ through `[[loom::pure]]`
   and `[[loom::readonly]]` on ordinary declarations/definitions and template
-  families/providers (added on the local `hrx-system` branch). Cross-TU
-  declarations and `template.apply` now preserve those contracts, which lets
-  launch configurations, commands, and pure helpers call them directly. This
-  replaced the earlier inline-helper workarounds for routing, expert-cache,
+  families/providers (adopted in local `hrx-system` `main` at `ad1e21cf40`).
+  Cross-TU declarations and `template.apply` preserve those contracts, which
+  lets launch configurations, commands, and pure helpers call them directly.
+  This replaced the earlier inline-helper workarounds for routing, expert-cache,
   and GDN.
-- `loom::target::execution::unit_count()` is available on the local
-  `hrx-system` branch and imports as `target.execution.unit.count`; routing,
-  expert-cache, and GDN grid sizing now use it directly from C++.
+- `loom::target::execution::unit_count()` is available in local `hrx-system`
+  `main` and imports as `target.execution.unit.count`; routing, expert-cache,
+  and GDN grid sizing now use it directly from C++.
 - `buffer::constant` + `buffer::root` gives a typed immutable buffer for UTF-8
   strings; `ConstBytes` parameters map to ordinary Loom `buffer` values so
   host/service code can stay const-correct in C++.
@@ -99,16 +99,18 @@ helper across the 2048/4096/512/route variants.
 
 ## Validation on this branch
 
-- Validation of the routing/expert-cache/GDN conversion used the locally built
-  `hrx-system` branch binaries (`loom-import-cxx`, `loom-link`, `loom-test`,
-  `loom-serve`) rather than the older SDK venv binaries.
+- Initial validation of the routing/expert-cache/GDN conversion used locally
+  built `hrx-system` branch binaries. The facades were then adopted into local
+  `hrx-system` `main` at `ad1e21cf40`, and the SDK wheel, runtime venv, and
+  staged live server were rebuilt from that commit.
 - Full kernel unit suite: all tests pass with the new C++ sources, including
-  routing, expert-cache, and GDN guards/numerics.
+  routing, expert-cache, and GDN guards/numerics; re-verified using the default
+  `venvs/hrx-serve/bin` tools after the `ad1e21cf40` SDK rebuild.
 - Full-model test server (`model.json`, `paged-chat`, 44 GiB pool) with the
   branch toolchain: registration/parameters ready, `smoke_chat.py` passed, and
   `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens).
-- The `hrx-system` facade branch itself passes all 424 `loom/src/loom/import/cxx`
-  tests (including new target-query, vector-math, and effect-contract tests).
+- The `hrx-system` facade changes pass all 424 `loom/src/loom/import/cxx` tests
+  (including new target-query, vector-math, and effect-contract tests).
 - Controlled A/B benchmarks with the same branch-built `loom-serve`
   (`ad1e21cf40`), client SSE streaming, greedy decoding, `max_tokens=1024`,
   and the intentional 204 W board cap:
@@ -160,9 +162,9 @@ The C++ frontend gaps found during this port are tracked in
 
 ## Next steps if the experiment continues
 
-1. Review the local `hrx-system` facade branch with the human before pushing or
-   opening upstream issues/PRs; decide whether to add a shared kernel/config
-   declaration header for `decode.loom`.
+1. Keep the C++ facades on local `hrx-system` `main` (upstream can adopt them
+   later if desired); decide whether to add a shared kernel/config declaration
+   header for `decode.loom`.
 2. Treat generated `chat_qwen3coder.loom` separately with a principled
    generator/upstream approach; keep runtime-loaded `weights.loom` as Loom
    unless policy loading gains C++ support or a generated-artifact step.
