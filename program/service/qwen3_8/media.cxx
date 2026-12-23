@@ -55,8 +55,8 @@ void encode_media_plan(Bytes plan, Bytes inputs, Bytes media_plan,
   Index media_length = loom::index::cast(media_bytes);
   Index media_stride{28};
   Index media_capacity = media_length / media_stride;
-  Index media_end = media_end_value;
   loom::assume(loom::predicate::range(media_end_value, 0, media_capacity));
+  Index media_end = media_end_value;
   Offset image_metadata_bytes{8};
   Offset last_image_metadata = media_bytes - image_metadata_bytes;
 

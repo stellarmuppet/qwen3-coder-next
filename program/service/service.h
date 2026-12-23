@@ -38,6 +38,26 @@ struct SpeculationChoice {
   int neural_width;
 };
 
+struct SpanState {
+  Index begin;
+  Index end;
+  bool fresh;
+  Offset reader;
+  Offset writer;
+};
+
+struct CaptureShape {
+  Index capacity;
+  bool compact;
+};
+
+struct CaptureStorageResult {
+  Bytes storage;
+  Offset origin;
+  Index rows;
+  bool copy;
+};
+
 struct PrepareInputResult {
   Bytes tokens;
   long long count;
@@ -129,6 +149,21 @@ qwen38_input_position(Index mixed, Index capacity, Bytes inputs, Index record,
 [[loom::symbol("qwen38.speculation_choose")]] SpeculationChoice
 qwen38_speculation_choose(Bytes state, Bytes plan, int first_count,
                           int next_count, int media_count);
+
+[[loom::symbol("flash_next_capture_shape")]] CaptureShape capture_shape();
+
+[[loom::symbol("flash_next_span_state")]] SpanState load_span_state(
+    Bytes epoch, Bytes rows, Index span, Offset layer_origin, Index capacity);
+
+[[loom::symbol("flash_next_span_publishes")]] bool span_publishes(
+    Index verification, Bytes epoch, Index span);
+
+[[loom::symbol("qwen38_input_token")]] int input_token(
+    Index mixed, Index capacity, Bytes inputs, Index input);
+
+LOOM_TEMPLATE_DECL("qwen_sparse.capture.storage")
+CaptureStorageResult capture_storage(Bytes capture, Offset prefix,
+                                     Offset stride);
 
 [[loom::symbol("qwen38_packet_capacity")]] Index
 packet_capacity_from_bytes(Offset bytes);

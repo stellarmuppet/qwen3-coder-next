@@ -5,19 +5,6 @@
 
 #include "../service.h"
 
-struct SpanState {
-  Index begin;
-  Index end;
-  bool fresh;
-  Offset reader;
-  Offset writer;
-};
-
-struct CaptureShape {
-  Index capacity;
-  bool compact;
-};
-
 [[loom::symbol("flash_next_token_count")]]
 Index read_epoch_token_count(Bytes epoch, Index capacity) {
   auto epoch_i32 = loom::buffer::cast<int>(epoch);
@@ -71,8 +58,8 @@ Index flash_next_token_workers(Index capacity, Index groups_per_token,
 }
 
 [[loom::symbol("flash_next_span_state")]]
-SpanState flash_next_span_state(Bytes epoch, Bytes rows, Index span,
-                                Offset layer_origin, Index capacity) {
+SpanState load_span_state(Bytes epoch, Bytes rows, Index span,
+                          Offset layer_origin, Index capacity) {
   Offset relative_origin = loom::index::scale(span, Offset{24});
   Offset origin = Offset{12} + relative_origin;
   auto epoch_i32 = loom::buffer::cast<int>(epoch);
@@ -127,7 +114,7 @@ Index flash_next_output_capacity() {
 }
 
 [[loom::symbol("flash_next_capture_shape")]]
-CaptureShape flash_next_capture_shape() {
+CaptureShape capture_shape() {
   auto tokens = flash_next_token_count;
   Index outputs = flash_next_output_capacity();
   Index minimum = loom::index::min(tokens, Index{15});
@@ -157,7 +144,7 @@ Offset flash_next_draft_mode_origin(Index capacity) {
 }
 
 [[loom::symbol("flash_next_span_publishes")]]
-bool flash_next_span_publishes(Index verification, Bytes epoch, Index span) {
+bool span_publishes(Index verification, Bytes epoch, Index span) {
   bool publish = true;
   if (verification != Index{0}) {
     auto packet_capacity = qwen38_packet_capacity;
