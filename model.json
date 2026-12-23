@@ -260,7 +260,15 @@
             }
           ]
         },
-        "program/service/qwen3_8/chat_qwen3coder.loom",
+        {
+          "path": "program/service/qwen3_8/chat_qwen3coder.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         {
           "path": "program/service/qwen3_8/chat_policy.cxx",
           "format": "cxx",

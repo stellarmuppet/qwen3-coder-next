@@ -1,8 +1,8 @@
 // Copyright 2026 stellarmuppet
 // SPDX-License-Identifier: Apache-2.0
 //
-// Qwen3-Coder text-v2 chat exports backed by the generated Qwen3-Coder
-// template and XML tool parser.
+// Qwen3-Coder text-v2 chat exports backed by the direct C++ Qwen3-Coder
+// template renderer and XML tool parser.
 
 #include "../service.h"
 
