@@ -227,8 +227,8 @@ design are FlashAttention-2 tiling/online softmax (Dao, 2023), FlashDecoding
 split-KV decode (Hong et al., 2024), PagedAttention paged KV storage (Kwon et
 al., 2023), grouped-query attention head sharing (Ainslie et al., 2023), and
 FlashInfer's GQA/paged decode scheduling (Ye et al., 2025). A tensor-core/F16
-prefill path and numeric-format changes such as FP8 KV are deliberately left
-for later steps.
+prefill path was left out of this step; the BF16 KV cache described here was
+later superseded by the block-scaled INT8 KV cache documented below.
 
 Kernel-level `loom-benchmark --measure=dispatch_complete` comparison at
 `flash_next.token_count = 384`, `context_capacity = pool_capacity = 8192`
