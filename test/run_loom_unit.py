@@ -41,23 +41,23 @@ LIBRARIES = {
         "program/model/linear.cxx",
         "program/service/qwen_sparse/gdn.cxx",
         "program/service/qwen_sparse/work.cxx",
-        "motif/sequence/qwen3_8/span.loom",
-        "motif/tensor/gated_delta.loom",
+        "motif/sequence/qwen3_8/span.cxx",
+        "motif/tensor/gated_delta.cxx",
         "program/model/config.cxx",
     ],
     "attention": [
         "program/model/attention.cxx",
         "program/service/qwen_sparse/pages.cxx",
         "program/service/qwen_sparse/work.cxx",
-        "motif/sequence/qwen3_8/span.loom",
+        "motif/sequence/qwen3_8/span.cxx",
         "program/model/config.cxx",
     ],
     "gdn": [
         "program/service/qwen_sparse/gdn.cxx",
         "program/service/qwen_sparse/work.cxx",
-        "motif/sequence/qwen3_8/span.loom",
-        "motif/sequence/qwen3_8/packet.loom",
-        "motif/tensor/gated_delta.loom",
+        "motif/sequence/qwen3_8/span.cxx",
+        "motif/sequence/qwen3_8/packet.cxx",
+        "motif/tensor/gated_delta.cxx",
         "program/model/config.cxx",
     ],
     "experts": [
@@ -66,29 +66,29 @@ LIBRARIES = {
     ],
     "expert_cache": [
         "program/service/qwen_sparse/expert_cache.cxx",
-        "motif/tensor/expert_cache.loom",
-        "motif/tensor/expert_routes.loom",
+        "motif/tensor/expert_cache.cxx",
+        "motif/tensor/expert_routes.cxx",
         "program/model/config.cxx",
         "program/model/expert_storage.cxx",
         "program/service/qwen_sparse/work.cxx",
-        "motif/sequence/qwen3_8/span.loom",
+        "motif/sequence/qwen3_8/span.cxx",
     ],
     "routing": [
         "program/service/qwen_sparse/routing.cxx",
         "program/service/qwen_sparse/work.cxx",
-        "motif/sequence/qwen3_8/span.loom",
+        "motif/sequence/qwen3_8/span.cxx",
         "program/model/config.cxx",
     ],
     "head": [
         "program/model/head.cxx",
         "program/model/config.cxx",
-        "motif/tensor/sampling.loom",
-        "motif/tensor/random.loom",
+        "motif/tensor/sampling.cxx",
+        "motif/tensor/random.cxx",
     ],
     "pages": [
         "program/service/qwen_sparse/pages.cxx",
         "program/service/qwen_sparse/work.cxx",
-        "motif/sequence/qwen3_8/span.loom",
+        "motif/sequence/qwen3_8/span.cxx",
         "program/model/config.cxx",
     ],
     "storage": [
@@ -170,7 +170,8 @@ def main():
             if path.suffix != ".cxx":
                 materialized.append(source)
                 continue
-            output = imported_dir / (path.stem + ".loom")
+            output = imported_dir / path.relative_to(ROOT).with_suffix(".loom")
+            output.parent.mkdir(parents=True, exist_ok=True)
             command = [
                 str(loom_import_cxx),
                 str(path),

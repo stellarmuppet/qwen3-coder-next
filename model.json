@@ -121,6 +121,9 @@
           "data": [
             {
               "path": "program/model/model.h"
+            },
+            {
+              "path": "motif/motif.h"
             }
           ]
         },
@@ -251,6 +254,9 @@
           "data": [
             {
               "path": "program/service/publication.h"
+            },
+            {
+              "path": "motif/motif.h"
             }
           ]
         },
@@ -264,16 +270,96 @@
             }
           ]
         },
-        "motif/sequence/qwen3_8/input.loom",
-        "motif/sequence/qwen3_8/span.loom",
-        "motif/sequence/qwen3_8/packet.loom",
-        "motif/sequence/qwen3_8/feedback.loom",
-        "motif/sequence/cache.loom",
-        "motif/tensor/gated_delta.loom",
-        "motif/tensor/expert_cache.loom",
-        "motif/tensor/expert_routes.loom",
-        "motif/tensor/sampling.loom",
-        "motif/tensor/random.loom"
+        {
+          "path": "motif/sequence/qwen3_8/input.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/sequence/qwen3_8/span.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/sequence/qwen3_8/packet.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/sequence/qwen3_8/feedback.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/sequence/cache.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/tensor/gated_delta.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/tensor/expert_cache.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/tensor/expert_routes.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/tensor/sampling.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        },
+        {
+          "path": "motif/tensor/random.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "motif/motif.h"
+            }
+          ]
+        }
       ]
     }
   },

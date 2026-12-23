@@ -19,32 +19,6 @@ struct ExpertRecordExtent {
   Offset bytes;
 };
 
-struct ExpertRoutesExtent {
-  Index records;
-  Index fields;
-  Offset bytes;
-};
-
-[[loom::pure]] [[loom::symbol("expert_routes_extent")]] ExpertRoutesExtent
-expert_routes_extent(Index capacity, Index routes_per_token, Index experts,
-                     Index record_rows);
-[[loom::symbol("expert_routes_group")]] void expert_routes_group(
-    Index capacity, Index tokens, Index routes_per_token, Index expert_count,
-    Index record_rows, Bytes ids, Bytes ranks, Bytes tasks);
-[[loom::symbol("expert_cache_commit")]] void expert_cache_commit(Bytes state);
-[[loom::symbol("expert_cache_routes")]] void expert_cache_routes(
-    Index capacity, Index tokens, Index routes_per_token, Index keys,
-    Index record_rows, Index layer, Index layers, Index retained, Bytes state,
-    Bytes ids, bool grouped, Bytes ranks, Bytes tasks);
-[[loom::symbol("expert_cache_fill")]] void expert_cache_fill(
-    Index keys, Index slots, Offset gate_bytes, Offset up_bytes,
-    Offset down_bytes, Bytes state, Bytes src_g, Bytes src_u, Bytes src_d,
-    Bytes dst_g, Bytes dst_u, Bytes dst_d);
-[[loom::symbol("expert_cache_fill_split")]] void expert_cache_fill_split(
-    Index keys, Index slots, Offset gate_bytes, Offset up_bytes,
-    Offset down_bytes, Bytes state, Bytes src_g, Bytes src_u, Bytes src_d,
-    Bytes dst_g, Bytes dst_u, Bytes dst_d, Index split, Bytes spill_g,
-    Bytes spill_u, Bytes spill_d);
 
 // A cohort can touch at most one slot per key, even with repeated routes.
 [[loom::pure, loom::inline, loom::symbol("expert_record_extent")]]

@@ -68,8 +68,6 @@ struct PrepareValues {
 [[loom::symbol("qwen38.row_view")]] void row_view(
     Bytes records, Index row_count, Index row, Index slot, long long offset,
     long long length);
-[[loom::symbol("qwen38_feedback_bank_bytes")]] Offset feedback_bank_bytes(
-    Index capacity);
 
 [[loom::import("input")]] void require(int condition, ConstBytes diagnostic);
 [[loom::import("prepare")]] int stage(ConstBytes root, long long tag);
@@ -255,7 +253,7 @@ StorageValues text_storage(long long packet_capacity_arg,
   auto gh = loom::buffer::view<8>(geometry_i64, o0, {});
   auto region = loom::buffer::view<5>(geometry_i64, c64o, {});
   Index feedback_index = loom::index::cast(feedback_capacity);
-  Offset feedback_bytes = feedback_bank_bytes(feedback_index);
+  Offset feedback_bytes = qwen38_feedback_bank_bytes(feedback_index);
   long long feedback_i64 = loom::offset::cast<long long>(feedback_bytes);
   Offset slot_origin = pool_bytes + c256o;
   long long slot_origin_i64 = loom::offset::cast<long long>(slot_origin);

@@ -5,6 +5,8 @@
 
 #include "model.h"
 
+#include "../../motif/motif.h"
+
 #include <loomcxx/buffer.h>
 #include <loomcxx/kernel.h>
 #include <loomcxx/target.h>
@@ -14,13 +16,6 @@
 #include <stdfloat>
 
 using BFloat8 = std::bfloat16_t __attribute__((ext_vector_type(8)));
-
-LOOM_TEMPLATE_DECL("sampling.categorical_excluding")
-int sampling_categorical_excluding(bool bf16_storage, Index columns,
-                                   loom::type::buffer<unsigned char> logits,
-                                   Offset logits_origin, int excluded_id,
-                                   float temperature, float top_p, int top_k,
-                                   long long seed, long long position);
 
 static loom::kernel::configuration configure_select_rows(Index active_outputs) {
   auto span_cap = flash_next_span_capacity;

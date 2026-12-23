@@ -7,6 +7,8 @@
 // buffers and consumes progress and proposal counts after this call returns.
 #include "program/service/publication.h"
 
+#include "../../../motif/motif.h"
+
 #include <loomcxx/index.h>
 #include <loomcxx/predicate.h>
 #include <loomcxx/template.h>
@@ -21,10 +23,6 @@ LOOM_TEMPLATE_DECL("qwen38.epoch.feedback_bank")
 bool uses_feedback_bank(Buffer state, int requested);
 
 // The feedback motif owns its bank layout and packed output/proposal counts.
-Offset qwen38_feedback_records_origin();
-Offset qwen38_feedback_bank_bytes(Index capacity);
-int qwen38_feedback_outputs(int counts);
-int qwen38_feedback_proposals(int counts);
 void publish_media_positions(Buffer plan, Buffer media_plan, Index count,
                              Buffer progress);
 

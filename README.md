@@ -81,7 +81,7 @@ program/                         source programs
   service/                       shared text service v2 plumbing
     qwen_sparse/                 decode graph, GDN, attention prep, routing,
                                  expert cache, work/pages, storage prep
-motif/                           shared tensor/sequence motifs
+motif/                           shared tensor/sequence motifs (C++)
 docs/porting-notes.md            numerical contract, kernel design, validation
 test/                            smoke and boundary checks
   loom/                          Loom check.case kernel unit tests

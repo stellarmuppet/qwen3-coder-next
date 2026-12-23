@@ -15,12 +15,6 @@ struct FeedbackExtentResult {
   Offset tagged_bytes;
 };
 
-[[loom::symbol("qwen38_feedback_bank_bytes")]]
-Offset feedback_bank_bytes(Index capacity);
-
-[[loom::symbol("qwen38_feedback_tagged_bytes")]]
-Offset feedback_tagged_bytes(Index capacity);
-
 [[loom::import("runner")]] long long timestamp(HalBufferPtr target,
                                                long long offset);
 
@@ -114,9 +108,9 @@ static EpochOnceResult epoch_once(
     if (tagged) {
       // Compaction may retire owners. The submitted span count bounds the
       // transfer without a device readback.
-      extent = feedback_tagged_bytes(capacity);
+      extent = qwen38_feedback_tagged_bytes(capacity);
     } else {
-      extent = feedback_bank_bytes(capacity);
+      extent = qwen38_feedback_bank_bytes(capacity);
     }
     long long length = loom::offset::cast<long long>(extent);
     long long transferred =

@@ -145,7 +145,7 @@ LOOM_DEVICE void capture_rows_body(bool token_ids, Index source_capacity_value,
           if (token_ids) {
             Index mixed = runner_qwen38_mixed_inputs;
             int value =
-                input_token(mixed, source_capacity, input, source);
+                qwen38_input_token(mixed, source_capacity, input, source);
             auto capture_i32 = loom::buffer::cast<int>(capture);
             auto output_view =
                 loom::buffer::view<1>(capture_i32, destination_origin, {});

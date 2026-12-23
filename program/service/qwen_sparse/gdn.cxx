@@ -12,7 +12,7 @@
 
 #include <loomcxx/target.h>
 
-using Float32 = float __attribute__((ext_vector_type(32)));
+using Float32 = GatedDeltaFloat32;
 using BFloat32 = std::bfloat16_t __attribute__((ext_vector_type(32)));
 using Matrix4 = loom::type::vector<loom::type::shape<4, 4>, float>;
 
@@ -28,21 +28,11 @@ struct GdnGrid {
   Index workers;
 };
 
-struct GatedDeltaUpdateResult {
-  Float32 next;
-  float output;
-};
-
 LOOM_DEVICE LOOM_TEMPLATE_DECL("flash_next.gdn_convolve.body")
 void gdn_convolve_apply(Index capacity, Index verification, Bytes span_arg,
                         Bytes origins_arg, Offset layer_origin, Bytes qkv_arg,
                         Bytes weight_arg, Bytes history_arg,
                         Bytes convolved_arg, Bytes norm_arg);
-
-LOOM_TEMPLATE_DECL("gated_delta.update_128")
-GatedDeltaUpdateResult gated_delta_update_128(Float32 prior, Float32 query,
-                                              Float32 key, float value,
-                                              float decay, float update_gate);
 
 // Q and K each have 16 heads. One wave owns a 128-channel convolution
 // vector and four waves share a workgroup.

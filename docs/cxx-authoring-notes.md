@@ -24,9 +24,17 @@ contracts.
 - `program/model/model.h` — shared configurations, records, template families,
   geometry constants, and declarations.
 - `program/model/model_math.h` — shared numeric carriers and helper declarations.
-- The two pure expert-cache extent helpers were moved from
+- The two pure expert-cache extent helpers were moved earlier from the former
   `motif/tensor/expert_cache.loom` into `program/model/expert_storage.cxx` so
   they share the model geometry and keep pure effect contracts.
+- `motif/motif.h` and the shared motif translation units:
+  `motif/sequence/cache.cxx`,
+  `motif/sequence/qwen3_8/{input,span,packet,feedback}.cxx`, and
+  `motif/tensor/{gated_delta,random,sampling,expert_routes,expert_cache}.cxx`.
+  All ten `motif/**/*.loom` sources were converted; sequence geometry and
+  accessors, feedback packing, packet compaction, expert route grouping/fill,
+  GDN update/replay template providers, Philox/Box-Muller primitives, and the
+  exact cutoff/shortlist/categorical sampling providers now live in C++.
 - `program/service/qwen_sparse/{routing,expert_cache,gdn}.cxx` — routed/shared
   projection and top-k selection, expert-cache route planning/combine kernels,
   and Gated DeltaNet convolution/recurrence/gating/quantization kernels.
@@ -57,7 +65,8 @@ helper across the 2048/4096/512/route variants.
   parser; intentionally not hand-translated)
 - `program/model/weights.loom` (runtime parameter-policy loader consumes Loom
   source/bytecode, not C++; see below)
-- Remaining shared `motif/` programs.
+
+The `motif/` tree contains no `.loom` sources.
 
 ## Tooling findings
 
@@ -90,6 +99,15 @@ helper across the 2048/4096/512/route variants.
 - `loom::target::execution::unit_count()` is available in local `hrx-system`
   `main` and imports as `target.execution.unit.count`; routing, expert-cache,
   and GDN grid sizing now use it directly from C++.
+- The sampling policy's original `scf.for` loop used a 256-column runtime step
+  with `unroll(8) schedule(recurrence)`. The C++ importer only accepts explicit
+  scheduling on nonwrapping counted loops, so the loop is expressed over a
+  unit-step iteration count with literal bound arithmetic; this preserves the
+  unroll/recurrence contract and emits the same `scf.for`.
+- Shared motif symbols whose Loom names collide with C++ config names keep
+  explicit `[[loom::symbol(...)]]` bindings: `qwen38_packet_capacity` is
+  declared as `packet_capacity_from_bytes`, and `sequence.kv_position_64` as
+  `sequence_kv_position_64`.
 - `buffer::constant` + `buffer::root` gives a typed immutable buffer for UTF-8
   strings; `ConstBytes` parameters map to ordinary Loom `buffer` values so
   host/service code can stay const-correct in C++.
@@ -105,10 +123,13 @@ helper across the 2048/4096/512/route variants.
   staged live server were rebuilt from that commit.
 - Full kernel unit suite: all tests pass with the new C++ sources, including
   routing, expert-cache, and GDN guards/numerics; re-verified using the default
-  `venvs/hrx-serve/bin` tools after the `ad1e21cf40` SDK rebuild.
+  `venvs/hrx-serve/bin` tools after the `ad1e21cf40` SDK rebuild and again after
+  converting the shared motif sources.
 - Full-model test server (`model.json`, `paged-chat`, 44 GiB pool) with the
   branch toolchain: registration/parameters ready, `smoke_chat.py` passed, and
-  `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens).
+  `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens). Re-verified
+  after the motif conversion, including non-greedy requests (`temperature=0.7`,
+  `top_p=0.9`, `top_k=40`, and `top_k=0`).
 - The `hrx-system` facade changes pass all 424 `loom/src/loom/import/cxx` tests
   (including new target-query, vector-math, and effect-contract tests).
 - Controlled A/B benchmarks with the same branch-built `loom-serve`
