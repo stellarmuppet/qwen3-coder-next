@@ -79,7 +79,7 @@ LIBRARIES = {
         "program/model/config.cxx",
     ],
     "head": [
-        "program/model/head.loom",
+        "program/model/head.cxx",
         "program/model/config.cxx",
         "motif/tensor/sampling.loom",
         "motif/tensor/random.loom",

@@ -65,8 +65,24 @@
         "program/model/linear.loom",
         "program/model/attention.loom",
         "program/model/experts.loom",
-        "program/model/head.loom",
-        "program/model/prepare.loom",
+        {
+          "path": "program/model/head.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            }
+          ]
+        },
+        {
+          "path": "program/model/prepare.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            }
+          ]
+        },
         "program/service/qwen_sparse/decode.loom",
         "program/service/qwen_sparse/epoch_dispatch.loom",
         "program/service/qwen_sparse/gdn.loom",
