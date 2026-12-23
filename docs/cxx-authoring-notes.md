@@ -14,6 +14,10 @@ contracts.
 - `program/model/head.cxx` — output-row selection and sampling.
 - `program/model/prepare.cxx` — coefficient widening/norm/decay preparation and
   its command program.
+- `program/model/attention.cxx` — query/KV preparation, BF16 paged attention,
+  page-split partials/merge, and block-scaled INT8 KV preparation/partials.
+- `program/model/experts.cxx` — routed-expert gate/up/down, combine, and shared
+  route scheduling helpers.
 - `program/model/linear.cxx` — block quantization, all five dense FP8
   projections, BF16 projections, RMSNorm, residual add, embedding, SwiGLU,
   fused normalization/quantization, fused SwiGLU/quantization, and GDN layout.
@@ -33,11 +37,11 @@ helper across the 2048/4096/512/route variants.
 
 ## Still Loom IR text
 
-- `program/model/attention.loom` — attention preparation, BF16 paged
-  attention, page-split partials/merge, and block-scaled INT8 KV paths.
-- `program/model/experts.loom` — routed-expert gate/up/down and combine,
-  including the rows-8 shared-route schedules.
 - `program/model/weights.loom` — host binding and checkpoint key preparation.
+  This one is intentionally still Loom IR: the runtime parameter policy loader
+  compiles the policy named by `prepare.parameter` as Loom source/bytecode and
+  does not invoke the C++ importer for policy files. Keeping the policy as
+  `weights.loom` avoids a generated duplicate or changing the serving contract.
 - Service source under `program/service/` remains Loom IR text except the
   existing `qwen3_8/publish.cxx`.
 
@@ -73,17 +77,19 @@ helper across the 2048/4096/512/route variants.
 - Full-model test server (`model.json`, `paged-chat`, 44 GiB pool):
   registration/parameters ready, `smoke_chat.py` passed, and
   `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens).
-- Single-stream benchmark with `max_tokens=1024`: turn-2 TTFT `6.030 s`,
-  prefill `177.3 tok/s`, aggregate output `42.25 tok/s` (published baseline:
-  `6.379 s`, `167.6 tok/s`, `39.75 tok/s`). This is a single run, not a
-  controlled A/B.
+- Single-stream benchmark with `max_tokens=1024`, after attention and expert
+  conversion: turn-2 TTFT `5.354 s`, prefill `199.7 tok/s`, aggregate output
+  `44.86 tok/s` (published baseline: `6.379 s`, `167.6 tok/s`, `39.75 tok/s`).
+  This is a single run, not a controlled A/B; the earlier intermediate C++
+  checkpoint measured `6.030 s` / `177.3 tok/s` / `42.25 tok/s`.
 
 ## Next steps if the experiment continues
 
-1. Convert attention preparation and paged attention kernels, including the
-   INT8 block8 path; check compile/resource parity and re-run attention tests.
-2. Convert routed-expert kernels, preserving the scalar single-route and
-   shared-route rows-8 schedules.
-3. Convert weight preparation and service plumbing where C++ is clearer.
-4. Ask upstream whether C++ source should expose vector math/FMA intrinsics and
+1. Service plumbing under `program/service/` (except generated chat templates)
+   where C++ is clearer; keep the runtime-loaded `weights.loom` policy as Loom
+   unless the policy loader gains C++ policy support or a generated-artifact
+   step is added.
+2. Ask upstream whether C++ source should expose vector math/FMA intrinsics and
    a runtime-step counted loop spelling; both currently need workarounds.
+3. If this branch is retained, run controlled A/B benchmark repetitions and
+   compare compile reports/resource usage for attention/experts.

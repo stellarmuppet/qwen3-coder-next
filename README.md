@@ -74,8 +74,8 @@ program/                         source programs
     expert_storage.cxx           expert extent/layout and records config
     linear.cxx                   dense FP8, BF16, quantization, normalization
     vector_math.loom             vector Loom fragments not exposed in C++ yet
-    attention.loom               paged GQA + block-scaled INT8 KV kernels
-    experts.loom                 routed expert gate/up/down + combine
+    attention.cxx                paged GQA + block-scaled INT8 KV kernels
+    experts.cxx                  routed expert gate/up/down + combine
     head.cxx                     output selection + sampling
     prepare.cxx                  coefficient widening/norm/decay preparation
     identity.cxx                 model name publication
