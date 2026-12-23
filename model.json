@@ -167,7 +167,15 @@
             }
           ]
         },
-        "program/service/qwen3_8/epoch.loom",
+        {
+          "path": "program/service/qwen3_8/epoch.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         {
           "path": "program/service/qwen3_8/epoch_target.cxx",
           "format": "cxx",
@@ -208,7 +216,15 @@
           ]
         },
         "program/service/qwen3_8/chat_qwen3coder.loom",
-        "program/service/qwen3_8/chat_policy.loom",
+        {
+          "path": "program/service/qwen3_8/chat_policy.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         "motif/sequence/qwen3_8/input.loom",
         "motif/sequence/qwen3_8/span.loom",
         "motif/sequence/qwen3_8/packet.loom",
