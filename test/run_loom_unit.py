@@ -48,7 +48,8 @@ LIBRARIES = {
         "program/model/config.cxx",
     ],
     "attention": [
-        "program/model/attention.loom",
+        "program/model/attention.cxx",
+        "program/model/vector_math.loom",
         "program/service/qwen_sparse/pages.loom",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",

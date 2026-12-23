@@ -8,3 +8,8 @@ func.def public pure inline @qwen_coder_vector_expf_afn(%value: vector<4xf32>) -
   %result = vector.expf<afn> %value : vector<4xf32>
   func.return %result : vector<4xf32>
 }
+
+func.def public pure inline @qwen_coder_vector_fmaf(%a: vector<8xf32>, %b: vector<8xf32>, %c: vector<8xf32>) -> (vector<8xf32>) {
+  %result = vector.fmaf %a, %b, %c : vector<8xf32>
+  func.return %result : vector<8xf32>
+}

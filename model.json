@@ -76,7 +76,18 @@
           ]
         },
         "program/model/vector_math.loom",
-        "program/model/attention.loom",
+        {
+          "path": "program/model/attention.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            },
+            {
+              "path": "program/model/model_math.h"
+            }
+          ]
+        },
         "program/model/experts.loom",
         {
           "path": "program/model/head.cxx",
