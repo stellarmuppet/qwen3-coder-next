@@ -34,11 +34,13 @@ DEFAULT_CONFIGS = [
 # (library name, source files)
 LIBRARIES = {
     "linear": [
-        "program/model/linear.loom",
+        "program/model/linear.cxx",
+        "program/model/vector_math.loom",
         "program/model/config.cxx",
     ],
     "fusion": [
-        "program/model/linear.loom",
+        "program/model/linear.cxx",
+        "program/model/vector_math.loom",
         "program/service/qwen_sparse/gdn.loom",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",

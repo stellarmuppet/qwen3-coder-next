@@ -62,7 +62,19 @@
             }
           ]
         },
-        "program/model/linear.loom",
+        {
+          "path": "program/model/linear.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            },
+            {
+              "path": "program/model/model_math.h"
+            }
+          ]
+        },
+        "program/model/vector_math.loom",
         "program/model/attention.loom",
         "program/model/experts.loom",
         {
