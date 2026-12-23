@@ -92,10 +92,16 @@ test/                            smoke and boundary checks
 
 ## Requirements
 
-- A **tip-of-tree `hrx-loom` build as of 2026-12-21** (currently
-  [hrx-system](https://github.com/ROCm/hrx-system) `ca2bea57ff` or newer). The
-  host-memory (`host_parameter`) support this package depends on is not in the
-  older packaged release; the next released version should include it.
+- A **tip-of-tree `hrx-loom` build with the C++ frontend facades** from
+  [`stellarmuppet/hrx-system`](https://github.com/stellarmuppet/hrx-system)
+  branch `main` at `ad1e21cf40` (based on
+  [`ROCm/hrx-system`](https://github.com/ROCm/hrx-system) `main`
+  `ca2bea57ff`). The host-memory (`host_parameter`) support this package
+  depends on is not in older packaged releases; the facade commit is proposed
+  upstream as draft PR
+  [ROCm/hrx-system#4256](https://github.com/ROCm/hrx-system/pull/4256) and
+  tracked in
+  [ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255).
 - A checkpoint copy of
   [Qwen/Qwen3-Coder-Next-FP8](https://huggingface.co/Qwen/Qwen3-Coder-Next-FP8)
   at revision `da6e2ed27304dd39abadd9c82ef50e8de67bdd4c`.

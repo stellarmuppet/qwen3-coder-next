@@ -26,5 +26,9 @@ Architectural semantics were verified against:
   layout checks (`in_proj_qkvz` ordering and centered RMSNorm weights)
 
 The package uses the Loom text service v2 ABI from `ROCm/hrx-system` at
-`ca2bea57ff` and the Loom library sources at `8966651c` plus the sparse Qwen
-decoder shared sources on `origin/users/benvanik/library/text-speech-foundation`.
+`ca2bea57ff`, plus C++ frontend facade commit `ad1e21cf40` on
+`stellarmuppet/hrx-system` branch `main` (proposed upstream as draft PR
+[ROCm/hrx-system#4256](https://github.com/ROCm/hrx-system/pull/4256), tracked
+in [ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255)),
+and the Loom library sources at `8966651c` plus the sparse Qwen decoder shared
+sources on `origin/users/benvanik/library/text-speech-foundation`.

@@ -1,8 +1,17 @@
 # C++ authoring experiment notes
 
-Branch: `experiment/cxx-authoring`. This branch tests moving model source from
-Loom IR text to Loom's C++ dialect while preserving the numerical and runtime
-contracts.
+Branch: `experiment/cxx-authoring` (landed on `main`). This branch tests moving
+model source from Loom IR text to Loom's C++ dialect while preserving the
+numerical and runtime contracts.
+
+## Toolchain baseline
+
+This branch builds against `stellarmuppet/hrx-system` branch `main` at
+`ad1e21cf40` (based on upstream `ROCm/hrx-system` `main` at `ca2bea57ff`). That
+facade commit is proposed upstream as draft PR
+[ROCm/hrx-system#4256](https://github.com/ROCm/hrx-system/pull/4256) and its
+context is tracked in issue
+[ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255).
 
 ## Converted on this branch
 
@@ -174,18 +183,23 @@ values.
 Loom IR remains clearer for: packed/bit-level arithmetic, exact target-low
 instruction work, and generated template code. The C++ frontend is still
 verbose around explicit `index.cast`, buffer casts, and low-level vector
-operations; the lowest-level vector math still needs small Loom helpers.
+operations, though the new vector facade covers exp/SiLU/FMA directly.
 
 ## Upstream tracking
 
 The C++ frontend gaps found during this port are tracked in
-[ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255).
+[ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255). The
+facade implementation built by this package is the draft upstream PR
+[ROCm/hrx-system#4256](https://github.com/ROCm/hrx-system/pull/4256), sourced
+from `stellarmuppet/hrx-system` branch `main` at `ad1e21cf40`.
 
 ## Next steps if the experiment continues
 
-1. Keep the C++ facades on local `hrx-system` `main` (upstream can adopt them
-   later if desired); decide whether to add a shared kernel/config declaration
-   header for `decode.loom`.
+1. Revise/land the C++ facades through draft upstream PR
+   [ROCm/hrx-system#4256](https://github.com/ROCm/hrx-system/pull/4256) and
+   [ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255);
+   decide whether to add a shared kernel/config declaration header for
+   `decode.loom`.
 2. Treat generated `chat_qwen3coder.loom` separately with a principled
    generator/upstream approach; keep runtime-loaded `weights.loom` as Loom
    unless policy loading gains C++ support or a generated-artifact step.
