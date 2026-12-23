@@ -33,6 +33,12 @@ contracts.
   `program/service/qwen3_8/{storage,speculation,epoch_target,chat_v2}.cxx` and
   `program/service/qwen_sparse/{work,pages}.cxx`, sharing
   `program/service/service.h`.
+- Service text/media policy and scheduling moved to
+  `program/service/qwen3_8/{media,encode,chat_policy,epoch}.cxx`.
+- Service capture, cold preparation, and target dispatch moved to
+  `program/service/qwen_sparse/{capture,prepare,epoch_dispatch}.cxx`.
+  `capture.cxx` preserves the device capture kernels and command; like the
+  original `capture.loom`, it is not listed in `model.json` today.
 
 The dense FP8 projection is now one C++ template
 (`dense_fp8_projection<RowsN, Channels, Blocks, RowBlocks>`) instantiated for
@@ -41,8 +47,7 @@ helper across the 2048/4096/512/route variants.
 
 ## Still Loom IR text
 
-- `program/service/qwen_sparse/{routing,expert_cache,gdn,capture,prepare,decode}.loom`
-- `program/service/qwen3_8/{media,encode,epoch,chat_policy}.loom`
+- `program/service/qwen_sparse/{decode,routing,expert_cache,gdn}.loom`
 - `program/service/qwen3_8/chat_qwen3coder.loom` (generated template/tool
   parser; intentionally not hand-translated)
 - `program/model/weights.loom` (runtime parameter-policy loader consumes Loom
@@ -73,7 +78,23 @@ helper across the 2048/4096/512/route variants.
   carry source-level `pure` annotations, so a pure `.loom` caller requires
   either a same-module pure-compatible body or a pure declaration contract.
   Keeping pure helpers together and avoiding template.apply inside helpers
-  required by pure callers fixed registration-time effect verification.
+  required by pure callers fixed registration-time effect verification. Static
+  `LOOM_INLINE` helpers in the same C++ translation unit are inferred as pure
+  enough for command/launch-config regions, while calls to declarations from
+  another translation unit remain unknown-effect calls. `capture.cxx` therefore
+  keeps its capture-shape helper local; the `qwen38.epoch.target` and
+  `qwen38.epoch.stages` providers still preserve their template boundaries.
+- `target.execution.unit.count` remains unavailable in C++ (tracked upstream),
+  so routing/expert-cache/GDN kernels that size grids from it stay in Loom
+  until that facade exists or a source spelling is added.
+- Launch configuration cannot call a `LOOM_TEMPLATE_DECL` family because the
+  imported `template.apply` has unknown effects in the configuration region.
+  Capture's PLE-history kernel uses the package's fixed 2048 hidden geometry
+  for its 16-group configuration while still applying `qsa.dimensions` in the
+  kernel body.
+- `buffer::constant` + `buffer::root` gives a typed immutable buffer for UTF-8
+  strings; `ConstBytes` parameters map to ordinary Loom `buffer` values so
+  host/service code can stay const-correct in C++.
 - Inline Low assembly is intentionally target/descriptor-specific and does not
   replace the small target-neutral `vector_math.loom` helpers for
   `vector.expf`/`vector.fmaf`; using it there would make model source depend on
@@ -82,9 +103,11 @@ helper across the 2048/4096/512/route variants.
 ## Validation on this branch
 
 - Full kernel unit suite: 55 checks pass with the new C++ sources.
-- Full-model test server (`model.json`, `paged-chat`, 44 GiB pool):
-  registration/parameters ready, `smoke_chat.py` passed, and
-  `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens).
+- Full-model test server (`model.json`, `paged-chat`, 44 GiB pool) after the
+  service C++ conversions: registration/parameters ready and `smoke_chat.py`
+  passed after each service batch.
+- Earlier full-model boundary validation: `prefill_boundary.py` passed
+  (383/384/383/382/385/400/500 tokens).
 - Single-stream benchmark with `max_tokens=1024`, after attention and expert
   conversion: turn-2 TTFT `5.354 s`, prefill `199.7 tok/s`, aggregate output
   `44.86 tok/s` (published baseline: `6.379 s`, `167.6 tok/s`, `39.75 tok/s`).
@@ -99,9 +122,14 @@ shared geometry. `linear.cxx` is 1,187 lines for five dense shapes that were
 weight/scale layout explicit once. Attention/expert C++ is still large because
 the tuned schedules are preserved, but naming (`Float8`, `OnlineState`,
 `route_token`, `expert_route_term`) and helper structure remove SSA bookkeeping.
-Service host logic benefits similarly: `storage.cxx` makes the control layout
-and copy order much more obvious than `storage.loom`, while `work.cxx` and
-`pages.cxx` expose epoch offsets and token-binding math directly.
+Service host logic benefits similarly: `storage.cxx`, `prepare.cxx`,
+`encode.cxx`, `media.cxx`, `chat_policy.cxx`, and `epoch.cxx` read much more
+directly than their SSA-heavy Loom originals, especially multi-result setup and
+packet offset math. `work.cxx` and `pages.cxx` expose epoch offsets and
+token-binding math directly. The converted C++ service files remain large
+where they mirror many layout offsets or explicit branch/loop-carried results,
+but comments and named records carry the structure better than numbered SSA
+values.
 
 Loom IR remains clearer for: packed/bit-level arithmetic, exact target-low
 instruction work, and generated template code. The C++ frontend is still

@@ -135,7 +135,15 @@
           ]
         },
         "program/service/qwen_sparse/decode.loom",
-        "program/service/qwen_sparse/epoch_dispatch.loom",
+        {
+          "path": "program/service/qwen_sparse/epoch_dispatch.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         "program/service/qwen_sparse/gdn.loom",
         "program/service/qwen_sparse/routing.loom",
         "program/service/qwen_sparse/expert_cache.loom",
