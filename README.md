@@ -67,11 +67,18 @@ weights next to it.
 model.json                       portable model card
 program/                         source programs
   model/                         Qwen3-Coder-Next model providers
-    linear.loom                  dense FP8, BF16, quantization, normalization
+    model.h                      shared configuration, geometry, and providers
+    model_math.h                 shared numeric carriers and helpers
+    config.cxx                   configuration defaults + geometry providers
+    layout.cxx                   model layer, plane, GDN, and cache layouts
+    expert_storage.cxx           expert extent/layout and records config
+    linear.cxx                   dense FP8, BF16, quantization, normalization
+    vector_math.loom             vector Loom fragments not exposed in C++ yet
     attention.loom               paged GQA + block-scaled INT8 KV kernels
     experts.loom                 routed expert gate/up/down + combine
-    expert_storage.loom          expert extent/layout and records config
-    head.loom                    output selection + sampling
+    head.cxx                     output selection + sampling
+    prepare.cxx                  coefficient widening/norm/decay preparation
+    identity.cxx                 model name publication
   service/                       shared text service v2 plumbing
     qwen_sparse/                 decode graph, GDN, attention prep, routing,
                                  expert cache, work/pages, storage prep
