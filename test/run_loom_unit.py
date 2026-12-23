@@ -95,7 +95,7 @@ LIBRARIES = {
         "program/model/config.cxx",
     ],
     "storage": [
-        "program/service/qwen3_8/storage.loom",
+        "program/service/qwen3_8/storage.cxx",
     ],
 }
 

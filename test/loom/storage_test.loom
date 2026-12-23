@@ -16,3 +16,27 @@ check.case public @padded_tokens_rounds_to_even_pair {
   check.expect.bitwise actual(%a385) expected(%e386) : i64
   check.return
 }
+
+func.decl @qwen38.proposal_level(%count: i32) -> (i32)
+
+check.case public @proposal_level_rounds_to_power_of_two_bucket {
+  %c2 = check.literal value(2) : i32
+  %c3 = check.literal value(3) : i32
+  %c4 = check.literal value(4) : i32
+  %c5 = check.literal value(5) : i32
+  %c8 = check.literal value(8) : i32
+  %l2 = func.call @qwen38.proposal_level(%c2) : (i32) -> (i32)
+  %l3 = func.call @qwen38.proposal_level(%c3) : (i32) -> (i32)
+  %l4 = func.call @qwen38.proposal_level(%c4) : (i32) -> (i32)
+  %l5 = func.call @qwen38.proposal_level(%c5) : (i32) -> (i32)
+  %l8 = func.call @qwen38.proposal_level(%c8) : (i32) -> (i32)
+  %e1 = check.literal value(1) : i32
+  %e2 = check.literal value(2) : i32
+  %e3 = check.literal value(3) : i32
+  check.expect.bitwise actual(%l2) expected(%e1) : i32
+  check.expect.bitwise actual(%l3) expected(%e2) : i32
+  check.expect.bitwise actual(%l4) expected(%e2) : i32
+  check.expect.bitwise actual(%l5) expected(%e3) : i32
+  check.expect.bitwise actual(%l8) expected(%e3) : i32
+  check.return
+}
