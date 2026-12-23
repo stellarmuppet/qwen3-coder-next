@@ -109,11 +109,23 @@ helper across the 2048/4096/512/route variants.
   `prefill_boundary.py` passed (383/384/383/382/385/400/500 tokens).
 - The `hrx-system` facade branch itself passes all 424 `loom/src/loom/import/cxx`
   tests (including new target-query, vector-math, and effect-contract tests).
-- Single-stream benchmark with `max_tokens=1024`, after attention and expert
-  conversion: turn-2 TTFT `5.354 s`, prefill `199.7 tok/s`, aggregate output
-  `44.86 tok/s` (published baseline: `6.379 s`, `167.6 tok/s`, `39.75 tok/s`).
-  This is a single run, not a controlled A/B; the earlier intermediate C++
-  checkpoint measured `6.030 s` / `177.3 tok/s` / `42.25 tok/s`.
+- Controlled A/B benchmarks with the same branch-built `loom-serve`
+  (`ad1e21cf40`), client SSE streaming, greedy decoding, `max_tokens=1024`,
+  and the intentional 204 W board cap:
+  - Single stream, `--repeat 3`: C++ branch turn-2 TTFT mean **5.414 s** vs
+    main **6.445 s** (-16.0%); aggregate prefill **197.5 tok/s** vs
+    **165.9 tok/s** (+19.0%); aggregate output **44.25 tok/s** vs
+    **38.94 tok/s** (+13.6%).
+  - Two streams, `--repeat 2`: C++ branch turn-2 TTFT mean **10.456 s** vs
+    main **12.166 s** (-14.1%); aggregate prefill **193.5 tok/s** vs
+    **166.1 tok/s** (+16.5%); aggregate output **56.79 tok/s** vs
+    **51.22 tok/s** (+10.9%).
+  - The main-model numbers on the branch toolchain closely match the published
+    baseline (`6.379 s` / `167.6 tok/s` / `39.75 tok/s` single; `12.244 s` /
+    `165.3 tok/s` / `51.19 tok/s` two-stream), so the gain is attributable to
+    the C++ model conversion rather than the toolchain update. Raw results are
+    in `scratch/bench-{cxx-facades,main-branch}-{single,two}.json`; 16-stream
+    results were intentionally omitted.
 
 ## Legibility comparison (subjective)
 
