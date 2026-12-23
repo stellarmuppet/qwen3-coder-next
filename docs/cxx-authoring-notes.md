@@ -29,6 +29,10 @@ contracts.
 - The two pure expert-cache extent helpers were moved from
   `motif/tensor/expert_cache.loom` into `program/model/expert_storage.cxx` so
   they share the model geometry and keep pure effect contracts.
+- Service storage/control/speculation and epoch-packet plumbing moved to
+  `program/service/qwen3_8/{storage,speculation,epoch_target,chat_v2}.cxx` and
+  `program/service/qwen_sparse/{work,pages}.cxx`, sharing
+  `program/service/service.h`.
 
 The dense FP8 projection is now one C++ template
 (`dense_fp8_projection<RowsN, Channels, Blocks, RowBlocks>`) instantiated for
@@ -37,13 +41,13 @@ helper across the 2048/4096/512/route variants.
 
 ## Still Loom IR text
 
-- `program/model/weights.loom` — host binding and checkpoint key preparation.
-  This one is intentionally still Loom IR: the runtime parameter policy loader
-  compiles the policy named by `prepare.parameter` as Loom source/bytecode and
-  does not invoke the C++ importer for policy files. Keeping the policy as
-  `weights.loom` avoids a generated duplicate or changing the serving contract.
-- Service source under `program/service/` remains Loom IR text except the
-  existing `qwen3_8/publish.cxx`.
+- `program/service/qwen_sparse/{routing,expert_cache,gdn,capture,prepare,decode}.loom`
+- `program/service/qwen3_8/{media,encode,epoch,chat_policy}.loom`
+- `program/service/qwen3_8/chat_qwen3coder.loom` (generated template/tool
+  parser; intentionally not hand-translated)
+- `program/model/weights.loom` (runtime parameter-policy loader consumes Loom
+  source/bytecode, not C++; see below)
+- Remaining shared `motif/` programs.
 
 ## Tooling findings
 
@@ -70,6 +74,10 @@ helper across the 2048/4096/512/route variants.
   either a same-module pure-compatible body or a pure declaration contract.
   Keeping pure helpers together and avoiding template.apply inside helpers
   required by pure callers fixed registration-time effect verification.
+- Inline Low assembly is intentionally target/descriptor-specific and does not
+  replace the small target-neutral `vector_math.loom` helpers for
+  `vector.expf`/`vector.fmaf`; using it there would make model source depend on
+  gfx11 descriptors. The tiny Loom helper remains the portable choice.
 
 ## Validation on this branch
 
@@ -82,6 +90,23 @@ helper across the 2048/4096/512/route variants.
   `44.86 tok/s` (published baseline: `6.379 s`, `167.6 tok/s`, `39.75 tok/s`).
   This is a single run, not a controlled A/B; the earlier intermediate C++
   checkpoint measured `6.030 s` / `177.3 tok/s` / `42.25 tok/s`.
+
+## Legibility comparison (subjective)
+
+The C++ version is generally easier to scan and change for model structure and
+shared geometry. `linear.cxx` is 1,187 lines for five dense shapes that were
+1,913 lines of repeated IR kernels; the template makes shape parameters and
+weight/scale layout explicit once. Attention/expert C++ is still large because
+the tuned schedules are preserved, but naming (`Float8`, `OnlineState`,
+`route_token`, `expert_route_term`) and helper structure remove SSA bookkeeping.
+Service host logic benefits similarly: `storage.cxx` makes the control layout
+and copy order much more obvious than `storage.loom`, while `work.cxx` and
+`pages.cxx` expose epoch offsets and token-binding math directly.
+
+Loom IR remains clearer for: packed/bit-level arithmetic, exact target-low
+instruction work, and generated template code. The C++ frontend is still
+verbose around explicit `index.cast`, buffer casts, and low-level vector
+operations; the lowest-level vector math still needs small Loom helpers.
 
 ## Next steps if the experiment continues
 
