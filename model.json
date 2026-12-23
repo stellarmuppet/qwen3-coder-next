@@ -35,9 +35,33 @@
         }
       ],
       "libraries": [
-        "program/model/config.loom",
-        "program/model/layout.loom",
-        "program/model/expert_storage.loom",
+        {
+          "path": "program/model/config.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            }
+          ]
+        },
+        {
+          "path": "program/model/layout.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            }
+          ]
+        },
+        {
+          "path": "program/model/expert_storage.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/model/model.h"
+            }
+          ]
+        },
         "program/model/linear.loom",
         "program/model/attention.loom",
         "program/model/experts.loom",

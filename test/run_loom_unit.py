@@ -35,7 +35,7 @@ DEFAULT_CONFIGS = [
 LIBRARIES = {
     "linear": [
         "program/model/linear.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "fusion": [
         "program/model/linear.loom",
@@ -43,32 +43,32 @@ LIBRARIES = {
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",
         "motif/tensor/gated_delta.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "attention": [
         "program/model/attention.loom",
         "program/service/qwen_sparse/pages.loom",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "gdn": [
         "program/service/qwen_sparse/gdn.loom",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",
         "motif/tensor/gated_delta.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "experts": [
         "program/model/experts.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "expert_cache": [
         "program/service/qwen_sparse/expert_cache.loom",
         "motif/tensor/expert_cache.loom",
         "motif/tensor/expert_routes.loom",
-        "program/model/config.loom",
-        "program/model/expert_storage.loom",
+        "program/model/config.cxx",
+        "program/model/expert_storage.cxx",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",
     ],
@@ -76,11 +76,11 @@ LIBRARIES = {
         "program/service/qwen_sparse/routing.loom",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "head": [
         "program/model/head.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
         "motif/tensor/sampling.loom",
         "motif/tensor/random.loom",
     ],
@@ -88,7 +88,7 @@ LIBRARIES = {
         "program/service/qwen_sparse/pages.loom",
         "program/service/qwen_sparse/work.loom",
         "motif/sequence/qwen3_8/span.loom",
-        "program/model/config.loom",
+        "program/model/config.cxx",
     ],
     "storage": [
         "program/service/qwen3_8/storage.loom",
@@ -150,9 +150,40 @@ def main():
         if resolved is None:
             raise SystemExit(f"missing tool: {loom_test}")
         loom_test = pathlib.Path(resolved)
+    loom_import_cxx = bin_dir / "loom-import-cxx"
+    if not loom_import_cxx.exists():
+        resolved = shutil.which("loom-import-cxx")
+        if resolved is None:
+            raise SystemExit(f"missing tool: {loom_import_cxx}")
+        loom_import_cxx = pathlib.Path(resolved)
 
     out_dir = (ROOT / args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    imported_dir = out_dir / "imported"
+    imported_dir.mkdir(parents=True, exist_ok=True)
+
+    def materialize_sources(sources):
+        materialized = []
+        for source in sources:
+            path = ROOT / source
+            if path.suffix != ".cxx":
+                materialized.append(source)
+                continue
+            output = imported_dir / (path.stem + ".loom")
+            command = [
+                str(loom_import_cxx),
+                str(path),
+                f"--I={ROOT}",
+                f"--I={ROOT / 'program' / 'model'}",
+                f"--output={output}",
+            ]
+            result = run(command, cwd=ROOT)
+            if result.returncode != 0:
+                sys.stderr.write(result.stdout)
+                sys.stderr.write(result.stderr)
+                raise SystemExit(f"failed to import C++ source {source}")
+            materialized.append(str(output))
+        return materialized
 
     selected = set(args.only)
     libs = {}
@@ -166,7 +197,7 @@ def main():
         command = [
             str(loom_link),
             "--mode=merge",
-            *sources,
+            *materialize_sources(sources),
             "--to=bc",
             f"--target={target}",
             f"--output={output}",
