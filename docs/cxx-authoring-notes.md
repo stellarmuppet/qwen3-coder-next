@@ -108,6 +108,11 @@ instruction work, and generated template code. The C++ frontend is still
 verbose around explicit `index.cast`, buffer casts, and low-level vector
 operations; the lowest-level vector math still needs small Loom helpers.
 
+## Upstream tracking
+
+The C++ frontend gaps found during this port are tracked in
+[ROCm/hrx-system#4255](https://github.com/ROCm/hrx-system/issues/4255).
+
 ## Next steps if the experiment continues
 
 1. Service plumbing under `program/service/` (except generated chat templates)
