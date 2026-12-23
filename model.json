@@ -131,8 +131,24 @@
         "program/service/qwen_sparse/gdn.loom",
         "program/service/qwen_sparse/routing.loom",
         "program/service/qwen_sparse/expert_cache.loom",
-        "program/service/qwen_sparse/work.loom",
-        "program/service/qwen_sparse/pages.loom",
+        {
+          "path": "program/service/qwen_sparse/work.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
+        {
+          "path": "program/service/qwen_sparse/pages.cxx",
+          "format": "cxx",
+          "data": [
+            {
+              "path": "program/service/service.h"
+            }
+          ]
+        },
         {
           "path": "program/service/qwen3_8/storage.cxx",
           "format": "cxx",

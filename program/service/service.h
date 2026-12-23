@@ -15,6 +15,8 @@
 #include <loomcxx/template.h>
 #include <loomcxx/view.h>
 
+#include "../model/model.h"
+
 using Index = loom::type::index;
 using Offset = loom::type::offset;
 using Bytes = loom::type::buffer<unsigned char>;
@@ -98,5 +100,28 @@ long long epoch_target(
 
 LOOM_TEMPLATE_DECL("qwen38.epoch.feedback_bank")
 bool epoch_feedback_bank(Bytes state, int requested);
+
+[[loom::symbol("flash_next_span_count")]] Index
+read_epoch_span_count(Bytes epoch);
+
+[[loom::symbol("flash_next_span_workers")]] Index
+span_worker_count(Index capacity);
+
+[[loom::symbol("qwen38_row_workers")]] Index
+qwen38_row_workers(Index capacity, Index groups_per_row, Index units);
+
+[[loom::symbol("qwen38_row_kv_map_origin")]] Offset
+qwen38_row_kv_map_origin(Bytes rows, Index row);
+
+[[loom::symbol("qwen38_kv_position")]] Index
+qwen38_kv_position(Index capacity, Bytes map, Offset origin, Index position,
+                   Index pool);
+
+[[loom::symbol("qwen38_input_position")]] int
+qwen38_input_position(Index mixed, Index capacity, Bytes inputs, Index record,
+                      Index lane, int linear_position);
+
+[[loom::symbol("qwen38_packet_options_origin")]] Offset
+qwen38_packet_options_origin(Index capacity);
 
 #endif  // QWEN3_CODER_NEXT_LOOM_SERVICE_H_
