@@ -26,7 +26,8 @@
         "program/service/qwen_sparse/prepare.loom",
         "program/service/qwen3_8/chat_v2.loom",
         {
-          "path": "program/model/identity.loom",
+          "path": "program/model/identity.cxx",
+          "format": "cxx",
           "data": [
             {
               "path": "program/model/weights.loom"
